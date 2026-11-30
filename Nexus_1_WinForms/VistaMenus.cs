@@ -14,12 +14,12 @@ namespace WinForms
         int secuenciaGlitchId;
 
         static readonly string[] LogoNexPixel = new[]
-        {
-            "NN...N.EEEEE.X...X",
-            "NNN..N.E......X.X.",
-            "N.N..N.EEEE....X..",
-            "N..NNN.E......X.X.",
-            "N...NN.EEEEE.X...X"
+{
+            "NN...N.EEEEE.X...X.U...U..SSSS",
+            "NNN..N.E......X.X..U...U.S....",
+            "N.N..N.EEEE....X...U...U..SSS.",
+            "N..NNN.E......X.X..U...U.....S",
+            "N...NN.EEEEE.X...X..UUU..SSSS."
         };
 
         static readonly string[] SpriteEmblemaNexus = new[]
@@ -254,7 +254,7 @@ namespace WinForms
             int boxW = 620;
             int boxH = 210;
             int centroX = (ClientSize.Width - boxW) / 2;
-            int centroY = 145;
+            int centroY = 105;
 
             int posX = centroX;
             int posY = centroY;
@@ -286,66 +286,116 @@ namespace WinForms
                     break;
             }
 
-            if (glitchEnCurso)
+            // 1. Caja principal del título
+            var cajaLogo = new Rectangle(posX, posY, boxW, boxH);
+            estilo.DibujarCajaPixel(g, cajaLogo, C(Rol.Superficie), colorMarco, C(Rol.Especial), 3);
+
+            // 2. Emblema y letras pixeladas NEXUS
+            DibujarEmblema(g, posX + 28, posY + 38, 10);
+
+            int tamPixel = 13;
+            int logoAncho = LogoNexPixel[0].Length * tamPixel;
+            int logoAlto = LogoNexPixel.Length * tamPixel;
+            int logoX = posX + 165 + (boxW - 185 - logoAncho) / 2;
+            int logoY = posY + 42;
+            DibujarBloquesNex(g, logoX, logoY, tamPixel, colorLogo);
+
+            // 3. Subtítulo debajo de NEXUS
+            TextoCentro(
+                g,
+                Idiomas.T("titulo.subtitulo"),
+                estilo.Negrita,
+                Rol.Aviso,
+                new RectangleF(posX + 165, logoY + logoAlto + 22, boxW - 185, 30)
+            );
+
+            // 4. Opciones del menú de inicio (aparecen al terminar el glitch)
+            if (!glitchEnCurso)
             {
-                using (var bGlitch = new SolidBrush(Color.FromArgb(140, colorLogo)))
+                string[] opciones = { Idiomas.T("menu.iniciar"), Idiomas.T("menu.continuar"), Idiomas.T("menu.salir") };
+                int inicioY = centroY + boxH + 38;
+                for (int i = 0; i < opciones.Length; i++)
                 {
-                    g.FillRectangle(bGlitch, posX - 35, posY + 35, boxW + 70, 4);
-                    g.FillRectangle(bGlitch, posX - 20, posY + boxH - 40, boxW + 40, 4);
+                    bool sel = i == juego.SeleccionTitulo;
+                    var caja = new Rectangle(ClientSize.Width / 2 - 175, inicioY + i * 48, 350, 40);
+                    if (sel)
+                        estilo.DibujarCajaPixel(g, caja, C(Rol.SuperficieSeleccion), C(Rol.Aviso), C(Rol.Acento), 2);
+                    TextoCentro(g, (sel ? "▶ " : "  ") + opciones[i], estilo.Negrita, sel ? Rol.Aviso : Rol.Texto, caja);
                 }
-            }
-
-            var cajaTitulo = new Rectangle(posX, posY, boxW, boxH);
-            estilo.DibujarCajaPixel(g, cajaTitulo, C(Rol.Superficie), colorMarco, C(Rol.Aviso), 4);
-
-            DibujarEmblema(g, posX + 24, posY + 22, 3);
-            DibujarBloquesNex(g, posX + 75, posY + 62, 16, colorLogo);
-            Texto(g, "TRAINING", estilo.Titulo, Rol.Texto, posX + 405, posY + 68);
-            Texto(g, "SYSTEM", estilo.Titulo, colorLogo, posX + 405, posY + 106);
-
-            if (!glitchEnCurso && (juego.Tick / 15) % 2 == 0)
-            {
-                TextoCentro(g, "▶ SISTEMA LISTO. Presione ENTER... ◀", estilo.Negrita, Rol.Aviso, new RectangleF(0, centroY + boxH + 55, ClientSize.Width, 32));
+                TextoCentro(g, Idiomas.T("menu.ayuda_titulo"), estilo.Pequena, Rol.TextoSuave, new RectangleF(0, inicioY + 152, ClientSize.Width, 24));
             }
         }
-
         void DibujarRegistro(Graphics g)
         {
             var r = new Rectangle(ClientSize.Width / 2 - 260, 170, 520, 230);
             Marco(g, r, "REGISTRO DE CADETE", Rol.Especial);
             TextoCentro(g, "¿Cómo debo llamarte?", estilo.Grande, Rol.Acento, new RectangleF(r.X, r.Y + 50, r.Width, 40));
-
             var caja = new Rectangle(r.X + 60, r.Y + 108, r.Width - 120, 48);
             estilo.DibujarCajaPixel(g, caja, C(Rol.Fondo), C(Rol.Acento), C(Rol.TextoSuave), 2);
-
             string cursor = (juego.Tick / 12) % 2 == 0 ? "█" : " ";
             Texto(g, juego.NombreEntrada + cursor, estilo.Grande, Rol.Texto, caja.X + 14, caja.Y + 10);
-            TextoCentro(g, "ENTER para continuar", estilo.Pequena, Rol.TextoSuave, new RectangleF(r.X, r.Y + 180, r.Width, 30));
+            TextoCentro(g, "ENTER para continuar · ESC para volver", estilo.Pequena, Rol.TextoSuave, new RectangleF(r.X, r.Y + 180, r.Width, 30));
         }
-
         void DibujarSeleccion(Graphics g)
         {
-            var r = new Rectangle(ClientSize.Width / 2 - 340, 50, 680, 540);
-            Marco(g, r, "NEXUS // PROTOCOLO DE SELECCIÓN DE CADETE", Rol.Especial);
-            int pulso = (juego.Tick / 10) % 2 == 0 ? 4 : 0;
-            for (int i = 0; i < Juego.Clases.Length; i++)
+
+            var r = new Rectangle(ClientSize.Width / 2 - 360, 40, 720, 560);
+            Marco(g, r, "SELECT YOUR CADET // NEXUS", Rol.Especial);
+            int totalSlots = Juego.Clases.Length + 1;
+            int slotW = 108, slotH = 95, espacio = 16;
+            int inicioX = r.X + (r.Width - (totalSlots * slotW + (totalSlots - 1) * espacio)) / 2;
+            int filaY = r.Y + 52;
+            // Fila superior de retratos (? + 4 Clases)
+            for (int i = 0; i < totalSlots; i++)
             {
-                var fila = new Rectangle(r.X + 28, r.Y + 52 + i * 112, r.Width - 56, 98);
-                bool seleccionada = i == juego.SeleccionClase;
-                estilo.DibujarCajaPixel(
-                g,
-                fila,
-                C(seleccionada ? Rol.SuperficieSeleccion : Rol.Fondo),
-                C(seleccionada ? Rol.Aviso : Rol.TextoSuave),
-                C(seleccionada ? Rol.Acento : Rol.Superficie),
-                seleccionada ? 3 : 2
-                );
-                DibujarCadete(g, fila.X + 22, fila.Y + 18, 0.8f, ColorClase(Juego.Clases[i]), seleccionada ? pulso / 2 : 0, false, Juego.Clases[i]);
-                string prefijo = seleccionada ? "▶ [" + (i + 1) + "] " : "  [" + (i + 1) + "] ";
-                Texto(g, prefijo + Juego.Clases[i], estilo.Grande, seleccionada ? Rol.Aviso : Rol.Texto, fila.X + 105, fila.Y + 18);
-                Texto(g, Juego.DescClases[i], estilo.Normal, Rol.TextoSuave, fila.X + 115, fila.Y + 54);
+                var slot = new Rectangle(inicioX + i * (slotW + espacio), filaY, slotW, slotH);
+                bool sel = i == juego.SeleccionClase;
+                estilo.DibujarCajaPixel(g, slot, C(sel ? Rol.SuperficieSeleccion : Rol.Fondo), C(sel ? Rol.Aviso : Rol.TextoSuave), C(sel ? Rol.Acento : Rol.Superficie), sel ? 3 : 2);
+                if (i == 0)
+                {
+                    TextoCentro(g, "?", estilo.Titulo, sel ? Rol.Aviso : Rol.Texto, new RectangleF(slot.X, slot.Y + 12, slot.Width, 45));
+                    TextoCentro(g, "RANDOM", estilo.Pequena, Rol.TextoSuave, new RectangleF(slot.X, slot.Bottom - 24, slot.Width, 20));
+                }
+                else
+                {
+                    string clase = Juego.Clases[i - 1];
+                    DibujarCadete(g, slot.X + 28, slot.Y + 12, 0.55f, ColorClase(clase), 0, false, clase);
+                    TextoCentro(g, clase, estilo.Pequena, sel ? Rol.Aviso : Rol.Texto, new RectangleF(slot.X, slot.Bottom - 24, slot.Width, 20));
+                }
             }
-            TextoCentro(g, "↑ ↓ o 1-4 · ENTER para confirmar", estilo.Pequena, Rol.TextoSuave, new RectangleF(r.X, r.Bottom - 32, r.Width, 24));
+            // Tarjeta inferior detallada del personaje seleccionado
+            int idxReal = juego.SeleccionClase == 0 ? (juego.Tick / 8) % Juego.Clases.Length : juego.SeleccionClase - 1;
+            string claseActual = Juego.Clases[idxReal];
+            Color colorClase = ColorClase(claseActual);
+            var tarjeta = new Rectangle(r.X + 40, filaY + slotH + 24, r.Width - 80, 320);
+            estilo.DibujarCajaPixel(g, tarjeta, C(Rol.Fondo), colorClase, C(Rol.Aviso), 3);
+            int pulso = (juego.Tick / 10) % 2 == 0 ? 3 : 0;
+            DibujarCadete(g, tarjeta.X + 55, tarjeta.Y + 45, 1.45f, colorClase, pulso, false, claseActual);
+            string nombreMostrar = juego.SeleccionClase == 0 ? "> ALEATORIO <" : "> " + claseActual + " <";
+            TextoCentro(g, nombreMostrar, estilo.Grande, Rol.Aviso, new RectangleF(tarjeta.X + 15, tarjeta.Bottom - 55, 220, 36));
+            // Barras de atributos según cada clase
+            int[][] statsClases = {
+new[] { 85, 90, 80, 75 }, // FISICO: H, A, D, S
+new[] { 75, 95, 65, 80 }, // ARMAMENTO
+new[] { 65, 90, 60, 95 }, // MANA
+new[] { 80, 70, 95, 75 }  // HERRAMIENTAS
+};
+            int[] st = statsClases[idxReal];
+            int sx = tarjeta.X + 260, sy = tarjeta.Y + 35;
+            DibujarBarraStat(g, Idiomas.T("stat.vida"), st[0], sx, sy, C(Rol.Exito));
+            DibujarBarraStat(g, Idiomas.T("stat.atq"), st[1], sx, sy + 38, C(Rol.Peligro));
+            DibujarBarraStat(g, Idiomas.T("stat.def"), st[2], sx, sy + 76, C(Rol.Acento));
+            DibujarBarraStat(g, Idiomas.T("stat.vel"), st[3], sx, sy + 114, C(Rol.Aviso));
+            TextoCaja(g, Juego.DescClases[idxReal], estilo.Normal, Rol.Texto, new RectangleF(sx, sy + 165, tarjeta.Width - 290, 95));
+            TextoCentro(g, Idiomas.T("menu.ayuda_titulo"), estilo.Pequena, Rol.TextoSuave, new RectangleF(r.X, r.Bottom-32, r.Width, 24));
+        }
+        void DibujarBarraStat(Graphics g, string etiqueta, int valor, int x, int y, Color color)
+        {
+            Texto(g, etiqueta, estilo.Negrita, Rol.Texto, x, y);
+            int bx = x + 95, bw = 240, bh = 16;
+            using (var bFondo = new SolidBrush(C(Rol.Superficie))) g.FillRectangle(bFondo, bx, y + 3, bw, bh);
+            using (var bFill = new SolidBrush(color)) g.FillRectangle(bFill, bx, y + 3, (int)((valor / 100f) * bw), bh);
+            using (var pen = new Pen(C(Rol.TextoSuave), 2)) g.DrawRectangle(pen, bx, y + 3, bw, bh);
         }
         void DibujarMenu(Graphics g)
         {

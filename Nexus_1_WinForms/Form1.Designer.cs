@@ -21,14 +21,14 @@ namespace WinForms
             components = new System.ComponentModel.Container();
             timerJuego = new System.Windows.Forms.Timer(components);
             SuspendLayout();
-            //
+            // 
             // timerJuego
-            //
+            // 
             timerJuego.Interval = 33;
             timerJuego.Tick += timerJuego_Tick;
-            //
+            // 
             // Form1
-            //
+            // 
             AutoScaleDimensions = new SizeF(7F, 15F);
             AutoScaleMode = AutoScaleMode.Font;
             ClientSize = new Size(960, 640);
@@ -39,6 +39,7 @@ namespace WinForms
             Name = "Form1";
             StartPosition = FormStartPosition.CenterScreen;
             Text = "NEXUS // Training System";
+            Load += Form1_Load;
             KeyDown += Form1_KeyDown;
             KeyPress += Form1_KeyPress;
             ResumeLayout(false);

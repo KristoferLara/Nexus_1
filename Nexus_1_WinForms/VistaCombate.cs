@@ -7,6 +7,12 @@ namespace WinForms
     public sealed class VistaCombate : VistaJuego
     {
         const int AlturaSuelo = 68;
+        // Estado del minijuego de defensa / parry
+        public bool ProyectilActivo { get; private set; }
+        public bool ProyectilDevuelto { get; private set; }
+        public float ProgresoProyectil { get; private set; } // 0.0 (Enemigo) -> 1.0 (Jugador)
+        public int TicksBloqueo { get; private set; }
+        public int TicksImpactoEnemigo { get; private set; }
 
         Bitmap fondo;
         Tema temaDelFondo;
@@ -219,6 +225,7 @@ namespace WinForms
 
         public VistaCombate(Juego juego, EstiloVisual estilo) : base(juego, estilo)
         {
+
         }
 
         protected override bool Animada
@@ -330,8 +337,15 @@ namespace WinForms
             float enemigoX = escena.Right - 260;
             float distancia = enemigoX - baseX - 85;
             int vaiven = (int)(Math.Sin(juego.Tick * 0.3) * 3);
-            float sacudida = (fase == FaseCombate.AnimDefensa && progreso > 0.6f) ? (float)Math.Sin(anim * 2.8) * 10 : 0;
-            float impactoEnemigo = (fase == FaseCombate.AnimAtaque && progreso > 0.55f) ? (float)Math.Sin(anim * 3.2) * 12 : 0;
+
+            // Retroceso del enemigo: tanto en ataque como cuando recibe el rebote en defensa (> 0.85)
+            float impactoEnemigo = 0;
+            if ((fase == FaseCombate.AnimAtaque && progreso > 0.55f) ||
+                (fase == FaseCombate.AnimDefensa && progreso > 0.85f))
+            {
+                impactoEnemigo = (float)Math.Sin(anim * 3.2) * 14;
+            }
+
             if (fase == FaseCombate.AnimAtaque && clase == "FISICO")
             {
                 Color colorDash = Color.FromArgb(110, 145, 195);
@@ -343,14 +357,11 @@ namespace WinForms
                 else if (progreso < 0.72f)
                 {
                     if (progreso < 0.42f || progreso > 0.60f)
-                    {
                         DibujarLineasViento(g, baseX + distancia * 0.45f, baseY + 25);
-                    }
+
                     DibujarCadete(g, baseX + distancia, baseY, 1.5f, ColorJugador, 0, true);
                     if (!enemigo.Derrotado && progreso > 0.35f && progreso < 0.65f)
-                    {
                         DibujarSpriteConContorno(g, SpriteGolpe, enemigoX - 10, baseY + 12, 6, C(Rol.ClaseFisico));
-                    }
                 }
                 else
                 {
@@ -362,45 +373,83 @@ namespace WinForms
             {
                 float avance = 0;
                 bool poseEspecial = false;
+
                 if (fase == FaseCombate.AnimAtaque)
                 {
                     poseEspecial = (clase == "ARMAMENTO");
                     if (clase == "ARMAMENTO")
                         avance = (float)Math.Sin(progreso * Math.PI) * 90f;
                 }
-                else if (fase == FaseCombate.AnimDefensa && clase == "HERRAMIENTAS")
+                else if (fase == FaseCombate.AnimDefensa)
                 {
-                    // El ingeniero activa su visor iluminado y extiende el brazo para proyectar el escudo
-                    poseEspecial = true;
+                    // Postura de desvío/escudo en el momento del bloqueo (0.40 a 0.75)
+                    poseEspecial = (progreso >= 0.40f && progreso <= 0.75f);
+                    if (poseEspecial)
+                        avance = 14f; // Pequeño paso adelante al desviar el orbe
                 }
-                DibujarCadete(g, baseX + avance - sacudida, baseY, 1.5f, ColorJugador, vaiven, poseEspecial);
+
+                // Si es FISICO defendiendo, muestra líneas de viento/bloqueo frente a él
+                if (fase == FaseCombate.AnimDefensa && clase == "FISICO" && progreso >= 0.42f && progreso <= 0.65f)
+                {
+                    DibujarLineasViento(g, baseX + 55, baseY + 20);
+                    DibujarSpriteConContorno(g, SpriteGolpe, baseX + 75, baseY + 14, 6, C(Rol.ClaseFisico));
+                }
+
+                DibujarCadete(g, baseX + avance, baseY, 1.5f, ColorJugador, vaiven, poseEspecial);
+
                 if (fase == FaseCombate.AnimAtaque && !enemigo.Derrotado)
                 {
                     DibujarAtaquePorClase(g, clase, baseX + avance + 75, baseY + 20, enemigoX, progreso);
                 }
             }
+
             if (enemigo.Derrotado) return;
+
+            // Salto del Slime al lanzar el orbe (progreso 0.0 a 0.25) + retroceso al recibir el rebote
+            float saltoSlime = (fase == FaseCombate.AnimDefensa && progreso < 0.25f)
+                ? (float)Math.Sin((progreso / 0.25f) * Math.PI) * 28f
+                : 0f;
+
             float ex = enemigoX + impactoEnemigo;
-            float ey = escena.Y + 165 + (float)Math.Sin(juego.Tick * 0.25) * 5;
+            float ey = escena.Y + 165 - saltoSlime + (float)Math.Sin(juego.Tick * 0.25) * 5;
             DibujarSlimePixel(g, ex, ey, 9, colorEnemigo);
-            // Contraataque del Slime + Escudos especiales según clase
+
+            // Patrón de Defensa: 1) Orbe viene del Slime (0..0.5) -> 2) Escudo lo desvía -> 3) Orbe rebota al Slime (0.5..1.0)
             if (fase == FaseCombate.AnimDefensa)
             {
-                if (clase == "MANA" && progreso > 0.35f)
+                if (progreso >= 0.38f && progreso <= 0.72f)
                 {
-                    DibujarSpriteConContorno(g, SpriteEscudoMana, baseX + 68, baseY + 14, 6, Color.FromArgb(65, 220, 175));
+                    if (clase == "MANA")
+                        DibujarSpriteConContorno(g, SpriteEscudoMana, baseX + 76, baseY + 14, 6, Color.FromArgb(65, 220, 175));
+                    else if (clase == "HERRAMIENTAS")
+                        DibujarSpriteConContorno(g, SpriteEscudoTecnico, baseX + 86, baseY + 14, 6, Color.FromArgb(145, 55, 65));
+                    else if (clase == "ARMAMENTO")
+                        DibujarSpriteConContorno(g, SpriteTajoLuna, baseX + 78, baseY - 2, 6, Color.FromArgb(90, 210, 255));
                 }
-                else if (clase == "HERRAMIENTAS" && progreso > 0.30f)
+
+                float bx, by;
+                Color colorOrbe = colorEnemigo;
+
+                if (progreso <= 0.50f)
                 {
-                    // Escudo deflector triangular rojo/granate frente al brazo del ingeniero
-                    DibujarSpriteConContorno(g, SpriteEscudoTecnico, baseX + 82, baseY + 14, 6, Color.FromArgb(145, 55, 65));
+                    // Ida: del enemigo hacia el escudo del cadete
+                    float tIda = progreso / 0.50f;
+                    bx = ex - tIda * (ex - (baseX + 85));
+                    by = (escena.Y + 210) - (float)Math.Sin(tIda * Math.PI) * 22;
                 }
-                float tBala = Math.Min(1f, progreso / 0.75f);
-                float bx = ex - tBala * (ex - (baseX + 75));
-                float by = ey + 45 - (float)Math.Sin(tBala * Math.PI) * 25;
-                DibujarSpriteConContorno(g, SpriteOrbe, bx, by, 6, colorEnemigo);
+                else
+                {
+                    // Rebote: devuelto desde el escudo hacia el enemigo
+                    float tVuelta = (progreso - 0.50f) / 0.50f;
+                    bx = (baseX + 85) + tVuelta * (ex - (baseX + 85));
+                    by = (escena.Y + 210) - (float)Math.Sin(tVuelta * Math.PI) * 18;
+                    colorOrbe = C(Rol.Aviso); // Cambia a dorado/brillante al ser devuelto
+                }
+
+                DibujarSpriteConContorno(g, SpriteOrbe, bx, by, 6, colorOrbe);
             }
         }
+
         void DibujarLineasViento(Graphics g, float x, float y)
         {
             using (var bViento = new SolidBrush(Color.FromArgb(180, 90, 95, 110)))

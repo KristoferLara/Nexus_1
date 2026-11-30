@@ -1,12 +1,16 @@
 using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Threading.Tasks;
 using System.Windows.Forms;
-using Microsoft.VisualBasic;
 
 namespace WinForms
 {
     public partial class Form1 : Form
     {
-        readonly Juego juego = new Juego();
+        readonly HashSet<Keys> teclasPulsadas = new HashSet<Keys>();
+        readonly RepositorioNexus repositorio = new RepositorioNexus();
+        readonly Juego juego;
         readonly EstiloVisual estilo;
         readonly VistaMenus vistaMenus;
         readonly VistaBase vistaBase;
@@ -19,7 +23,9 @@ namespace WinForms
         public Form1()
         {
             InitializeComponent();
+            KeyUp += Form1_KeyUp;
 
+            juego = new Juego(repositorio);
             estilo = new EstiloVisual(Tema.Oscuro);
             components.Add(estilo);
             estilo.TemaCambiado += AlCambiarTema;
@@ -33,6 +39,20 @@ namespace WinForms
             BackColor = estilo.Tema[Rol.Fondo];
             CambiarPantalla(Pantalla.Titulo);
             timerJuego.Start();
+        }
+
+        protected override async void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            await Task.Run(() => repositorio.Inicializar());
+            if (!IsDisposed && !repositorio.Disponible)
+                juego.Avisar("SIN BASE DE DATOS · la partida no se guardará");
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            juego.Pausar();
+            base.OnFormClosing(e);
         }
 
         void AlCambiarTema(object sender, EventArgs e)
@@ -50,7 +70,11 @@ namespace WinForms
         void CambiarPantalla(Pantalla destino)
         {
             pantalla = destino;
+            teclasPulsadas.Clear();
+            if (destino == Pantalla.Menu || destino == Pantalla.Base || destino == Pantalla.Genesis) juego.Guardar();
             VistaJuego nueva = VistaPara(destino);
+            if (destino == Pantalla.Genesis)
+                juego.Exploracion.ConfigurarSalaInicial(VistaGenesis.CampoLocal(ClientSize));
 
             if (nueva == vistaMenus) vistaMenus.Modo = destino;
 
@@ -77,7 +101,33 @@ namespace WinForms
         void timerJuego_Tick(object sender, EventArgs e)
         {
             juego.Avanzar();
-            if (pantalla == Pantalla.Combate) juego.AvanzarCombate();
+
+            if (pantalla == Pantalla.Combate)
+            {
+                juego.AvanzarCombate();
+            }
+            else if (pantalla == Pantalla.Genesis)
+            {
+                float mx = (teclasPulsadas.Contains(Keys.D) || teclasPulsadas.Contains(Keys.Right) ? 1 : 0)
+                         - (teclasPulsadas.Contains(Keys.A) || teclasPulsadas.Contains(Keys.Left) ? 1 : 0);
+                float my = (teclasPulsadas.Contains(Keys.S) || teclasPulsadas.Contains(Keys.Down) ? 1 : 0)
+                         - (teclasPulsadas.Contains(Keys.W) || teclasPulsadas.Contains(Keys.Up) ? 1 : 0);
+
+                juego.Exploracion.Actualizar(
+                    juego.Tick,
+                    mx,
+                    my,
+                    VistaGenesis.CampoLocal(ClientSize),
+                    juego.Cadete
+                );
+
+                if (juego.Cadete != null && juego.Cadete.Vida <= 0)
+                {
+                    juego.TerminarPorDerrota();
+                    CambiarPantalla(Pantalla.Fin);
+                }
+            }
+
             vistaActiva.Avanzar();
         }
 
@@ -90,14 +140,28 @@ namespace WinForms
             Refrescar();
         }
 
+        void Form1_KeyUp(object sender, KeyEventArgs e)
+        {
+            teclasPulsadas.Remove(e.KeyCode);
+        }
+
         void Form1_KeyDown(object sender, KeyEventArgs e)
         {
+            teclasPulsadas.Add(e.KeyCode);
             Keys k = e.KeyCode;
             int n = NumeroTecla(k);
 
-            if (k == Keys.C)
+            if (k == Keys.C && pantalla != Pantalla.Registro)
             {
                 estilo.AplicarTema(Tema.Siguiente(estilo.Tema));
+                return;
+            }
+
+            if (k == Keys.L && pantalla != Pantalla.Registro)
+            {
+                Idiomas.Siguiente();
+                juego.Avisar("IDIOMA / LANGUAGE: " + Idiomas.Actual.ToUpper());
+                Refrescar();
                 return;
             }
 
@@ -112,11 +176,30 @@ namespace WinForms
             switch (pantalla)
             {
                 case Pantalla.Titulo:
-                    if (k == Keys.Enter) CambiarPantalla(Pantalla.Registro);
+                    if (k == Keys.Up || k == Keys.W) juego.MoverSeleccionTitulo(-1);
+                    else if (k == Keys.Down || k == Keys.S) juego.MoverSeleccionTitulo(1);
+                    else if (k == Keys.Enter)
+                    {
+                        if (juego.SeleccionTitulo == 0)
+                        {
+                            juego.ModoContinuar = false;
+                            CambiarPantalla(Pantalla.Registro);
+                        }
+                        else if (juego.SeleccionTitulo == 1)
+                        {
+                            juego.ModoContinuar = true;
+                            CambiarPantalla(Pantalla.Registro);
+                        }
+                        else if (juego.SeleccionTitulo == 2)
+                        {
+                            Close();
+                        }
+                    }
                     break;
 
                 case Pantalla.Registro:
-                    if (k == Keys.Enter && juego.ConfirmarNombre()) CambiarPantalla(Pantalla.Seleccion);
+                    if (k == Keys.Enter && juego.ConfirmarNombre()) AvanzarDesdeRegistro();
+                    else if (k == Keys.Escape) CambiarPantalla(Pantalla.Titulo);
                     break;
 
                 case Pantalla.Seleccion:
@@ -187,19 +270,63 @@ namespace WinForms
             return true;
         }
 
+        void AvanzarDesdeRegistro()
+        {
+            bool existePartida = juego.BuscarPartidaGuardada();
+
+            if (juego.ModoContinuar)
+            {
+                if (existePartida)
+                {
+                    ContinuarPartida();
+                }
+                else
+                {
+                    juego.Avisar("NO HAY PARTIDA GUARDADA CON ESE NOMBRE");
+                }
+                return;
+            }
+
+            if (!existePartida)
+            {
+                CambiarPantalla(Pantalla.Seleccion);
+                return;
+            }
+
+            juego.Confirmar(
+                "PARTIDA EXISTENTE",
+                "Ya existe un registro con ese nombre. ¿Sobrescribir?",
+                () => CambiarPantalla(Pantalla.Seleccion),
+                ContinuarPartida
+            );
+        }
+
+        void ContinuarPartida()
+        {
+            juego.ContinuarPartida();
+            CambiarPantalla(Pantalla.Menu);
+        }
+
         void IniciarPartida()
         {
             juego.IniciarPartida();
             CambiarPantalla(Pantalla.Menu);
+            if (repositorio.Disponible)
+                juego.Avisar("PARTIDA GUARDADA EN NEXUS_DB (" + juego.Cadete.Nombre + ")");
         }
 
         void TeclaSeleccion(Keys k, int n)
         {
-            if (k == Keys.Up) juego.MoverSeleccionClase(-1);
-            else if (k == Keys.Down) juego.MoverSeleccionClase(1);
+            if (k == Keys.Left || k == Keys.A) juego.MoverSeleccionClase(-1);
+            else if (k == Keys.Right || k == Keys.D) juego.MoverSeleccionClase(1);
+            else if (k == Keys.D0 || k == Keys.NumPad0)
+            {
+                juego.ElegirClase(0);
+                IniciarPartida();
+            }
             else if (n >= 1 && n <= Juego.Clases.Length)
             {
-                juego.ElegirClase(n - 1);
+                juego.ElegirClase(n);
                 IniciarPartida();
             }
             else if (k == Keys.Enter) IniciarPartida();
@@ -211,7 +338,6 @@ namespace WinForms
             if (k == Keys.Up) juego.MoverSeleccionMenu(-1);
             else if (k == Keys.Down) juego.MoverSeleccionMenu(1);
             else if (k == Keys.Enter) n = Juego.TeclasMenu[juego.SeleccionMenu];
-
             if (n == 1)
             {
                 pantallaAnterior = Pantalla.Menu;
@@ -253,10 +379,8 @@ namespace WinForms
                 CambiarPantalla(Pantalla.Nexo);
                 return;
             }
-
             int df, dc;
             if (!Direccion(k, out df, out dc)) return;
-
             switch (juego.MoverBase(df, dc))
             {
                 case Interaccion.Cama:
@@ -280,24 +404,12 @@ namespace WinForms
 
         void TeclaGenesis(Keys k)
         {
-            if (k == Keys.Escape)
-            {
-                CambiarPantalla(Pantalla.Menu);
-                return;
-            }
-
-            int df, dc;
-            if (!Direccion(k, out df, out dc)) return;
-
-            switch (juego.MoverGenesis(df, dc))
-            {
-                case Encuentro.Base:
-                    juego.Confirmar("BASE OPERATIVA", "¿Deseas entrar a la base?", () => CambiarPantalla(Pantalla.Base));
-                    break;
-                case Encuentro.Combate:
-                    CambiarPantalla(Pantalla.Combate);
-                    break;
-            }
+            if (k == Keys.Space) juego.Exploracion.Saltar();
+            else if (k == Keys.J) juego.Exploracion.Atacar(juego.Cadete);
+            else if (k == Keys.K) juego.Exploracion.Defender();
+            else if (k == Keys.E && juego.Exploracion.X < 180)
+                juego.Confirmar("BASE OPERATIVA", "¿Deseas entrar a la base?", () => CambiarPantalla(Pantalla.Base));
+            else if (k == Keys.Escape) CambiarPantalla(Pantalla.Menu);
         }
 
         void TeclaCombate(Keys k)
@@ -310,11 +422,9 @@ namespace WinForms
                     else if (k == Keys.D) juego.PedirDefensa();
                     else if (k == Keys.H && juego.PedirHuida()) CambiarPantalla(Pantalla.Genesis);
                     break;
-
                 case FaseCombate.Victoria:
                     if (k == Keys.Enter) CambiarPantalla(Pantalla.Genesis);
                     break;
-
                 case FaseCombate.Derrota:
                     if (k == Keys.Enter)
                     {
@@ -342,6 +452,10 @@ namespace WinForms
         {
             if (k == Keys.Escape || k == Keys.Back) CambiarPantalla(Pantalla.Terminal);
             else if (k == Keys.S && juego.ReclamarRecompensa()) CambiarPantalla(Pantalla.Terminal);
+        }
+
+        private void Form1_Load(object sender, EventArgs e)
+        {
         }
     }
 }
