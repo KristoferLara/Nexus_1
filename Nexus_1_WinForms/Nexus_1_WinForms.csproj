@@ -9,6 +9,10 @@
 		<NoWarn>WFO1000</NoWarn>
 	</PropertyGroup>
 
+	<ItemGroup>
+	  <Compile Remove="VistaCombate.cs" />
+	</ItemGroup>
+
 
 	<ItemGroup>
 		<PackageReference Include="Microsoft.Data.SqlClient" Version="6.1.1" />

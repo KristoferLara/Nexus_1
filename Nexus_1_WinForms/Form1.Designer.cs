@@ -33,12 +33,15 @@ namespace WinForms
             AutoScaleMode = AutoScaleMode.Font;
             ClientSize = new Size(960, 640);
             DoubleBuffered = true;
-            FormBorderStyle = FormBorderStyle.FixedSingle;
+            FormBorderStyle = FormBorderStyle.Sizable;
             KeyPreview = true;
-            MaximizeBox = false;
+            MaximizeBox = true;
+            MinimumSize = new Size(800, 560);
             Name = "Form1";
             StartPosition = FormStartPosition.CenterScreen;
             Text = "NEXUS // Training System";
+            WindowState = FormWindowState.Maximized;
+            Deactivate += Form1_Deactivate;
             Load += Form1_Load;
             KeyDown += Form1_KeyDown;
             KeyPress += Form1_KeyPress;

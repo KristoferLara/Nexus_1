@@ -1,28 +1,95 @@
 using System;
+using System.Collections.Concurrent;
 using System.Data;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using Microsoft.Data.SqlClient;
 
 namespace WinForms
 {
-    public sealed class RepositorioNexus : IPersistencia
+    /// <summary>
+    /// Persistencia en SQL Server. Las escrituras (Guardar, Evento, Iniciar, Retomar) NO bloquean el juego:
+    /// se encolan y un hilo de segundo plano las ejecuta. Las lecturas (Buscar, LeerHistoria) son directas
+    /// y no esperan a la inicializacion ni a un lock compartido.
+    /// </summary>
+    public sealed class RepositorioNexus : IPersistencia, IPersistenciaHistoria
     {
         const string NombreBd = "NEXUS_DB";
         const string RecursoEsquema = "NEXUS_DB.sql";
         const string ServidorPorDefecto = @".\SQLEXPRESS";
         const string VariableServidor = "NEXUS_SQL_SERVER";
         const int ErrorBaseInexistente = 4060;
+        const int TrabajosPorLote = 32;
+        const int EsperaLecturaMs = 600;
+        const int EsperaCierreMs = 6000;
 
-        readonly object bloqueo = new object();
+        // ---------------------------------------------------------------
+        //  SQL de guardado: un unico lote (una sola ida al servidor) para estado,
+        //  misiones (OPENJSON), historia e inventario.
+        // ---------------------------------------------------------------
+
+        const string SqlEstado =
+            "UPDATE dbo.Partidas SET Estado = @estado, FechaActualizacion = SYSDATETIME(), " +
+            "FechaFin = CASE WHEN @cerrada = 1 THEN SYSDATETIME() ELSE NULL END, " +
+            "Energia = @energia, Estabilidad = @estabilidad, Vida = @vida, Poder = @poder, Experiencia = @experiencia, " +
+            "TurnosCapacidad = @turnos, TieneArma = @arma, MisionIndice = @mision, " +
+            "BaseFila = @baseFila, BaseColumna = @baseColumna, Tick = @tick{HISTORIA} " +
+            "WHERE PartidaId = @partida; ";
+
+        const string SqlHistoria =
+            ", Acto = @acto, ReinoActual = @reino, ReinosMascara = @mascara, " +
+            "NodosGenesis = @genesis, NodosOmega = @omega, IntroIris = @intro";
+
+        const string SqlMisiones =
+            "UPDATE pm SET ObjetivoCumplido = j.Objetivo, Completada = j.Completada, " +
+            "FechaObjetivo = CASE WHEN j.Objetivo = 1 AND pm.FechaObjetivo IS NULL THEN SYSDATETIME() ELSE pm.FechaObjetivo END, " +
+            "FechaCompletada = CASE WHEN j.Completada = 1 AND pm.FechaCompletada IS NULL THEN SYSDATETIME() ELSE pm.FechaCompletada END " +
+            "FROM dbo.ProgresoMisiones pm " +
+            "INNER JOIN dbo.Misiones m ON m.MisionId = pm.MisionId " +
+            "INNER JOIN OPENJSON(@misiones) WITH (Orden INT '$.o', Objetivo BIT '$.ob', Completada BIT '$.c') j ON j.Orden = m.Orden " +
+            "WHERE pm.PartidaId = @partida; ";
+
+        const string SqlInventario =
+            "UPDATE inv SET Cantidad = @cantidad FROM dbo.Inventario inv " +
+            "INNER JOIN dbo.Items it ON it.ItemId = inv.ItemId WHERE inv.PartidaId = @partida AND it.Codigo = 'BOTIQUIN'; " +
+            "IF @@ROWCOUNT = 0 INSERT INTO dbo.Inventario (PartidaId, ItemId, Cantidad) " +
+            "SELECT @partida, ItemId, @cantidad FROM dbo.Items WHERE Codigo = 'BOTIQUIN'";
+
+        /// <summary>Copia inmutable del estado, tomada en el hilo de juego para escribirla despues en el de fondo.</summary>
+        sealed class Instantanea
+        {
+            public string Estado;
+            public int Energia, Estabilidad, Vida, Poder, Experiencia, TurnosCapacidad, Recursos;
+            public bool TieneArma;
+            public int MisionIndice, BaseFila, BaseColumna;
+            public long Tick;
+            public string MisionesJson;
+            public ProgresoHistoria Historia;
+            public string Nombre, Clase;
+        }
+
         readonly string servidor;
-        bool inicializado;
+        readonly BlockingCollection<Action<SqlConnection, SqlTransaction>> cola =
+            new BlockingCollection<Action<SqlConnection, SqlTransaction>>(new ConcurrentQueue<Action<SqlConnection, SqlTransaction>>());
+        readonly object esperaCola = new object();
+
+        Thread hilo;
+        int inicializando;
+        volatile bool disponible;
+        volatile bool historiaLista;
+        volatile string ultimoError;
+        int pendientes;
+
+        // Guardado "ultimo gana": si se piden varios Guardar seguidos solo se escribe el mas reciente.
+        Instantanea guardadoPendiente;
+        int marcadorEncolado;
+
+        // Solo lo toca el hilo de fondo.
         long partidaId;
-        long combateId;
-        int vidaJugadorInicio;
-        int vidaEnemigoInicio;
 
         public RepositorioNexus() : this(null)
         {
@@ -35,262 +102,424 @@ namespace WinForms
                 : Environment.GetEnvironmentVariable(VariableServidor) ?? ServidorPorDefecto;
         }
 
-        public bool Disponible { get; private set; }
-        public string UltimoError { get; private set; }
+        public bool Disponible { get { return disponible; } }
+        public string UltimoError { get { return ultimoError; } }
+
+        // ---------------------------------------------------------------
+        //  INICIALIZACION (no usa locks compartidos: Buscar no queda bloqueado)
+        // ---------------------------------------------------------------
 
         public void Inicializar()
         {
-            lock (bloqueo)
-            {
-                if (inicializado) return;
-                inicializado = true;
+            if (Interlocked.Exchange(ref inicializando, 1) != 0) return;
 
-                try
-                {
-                    if (!EsquemaListo()) CrearEsquema();
-                    Disponible = true;
-                }
-                catch (Exception ex)
-                {
-                    Registrar(ex);
-                }
+            try
+            {
+                if (!EsquemaListo()) CrearEsquema();
+                disponible = true;
+                AsegurarMigraciones();
+                IniciarHilo();
+            }
+            catch (Exception ex)
+            {
+                Registrar(ex);
             }
         }
-public PartidaGuardada Buscar(string nombre)
+
+        void AsegurarMigraciones()
+        {
+            string[] lotes =
+            {
+                "IF COL_LENGTH(N'dbo.Partidas', N'Acto') IS NULL ALTER TABLE dbo.Partidas ADD " +
+                "Acto INT NOT NULL CONSTRAINT DF_Partidas_Acto DEFAULT 0, " +
+                "ReinoActual INT NOT NULL CONSTRAINT DF_Partidas_ReinoActual DEFAULT 0, " +
+                "ReinosMascara INT NOT NULL CONSTRAINT DF_Partidas_ReinosMascara DEFAULT 1, " +
+                "NodosGenesis INT NOT NULL CONSTRAINT DF_Partidas_NodosGenesis DEFAULT 0, " +
+                "NodosOmega INT NOT NULL CONSTRAINT DF_Partidas_NodosOmega DEFAULT 0, " +
+                "IntroIris BIT NOT NULL CONSTRAINT DF_Partidas_IntroIris DEFAULT 0",
+
+                "DECLARE @sql NVARCHAR(MAX) = N''; " +
+                "SELECT @sql += N'ALTER TABLE dbo.EventosPartida DROP CONSTRAINT ' + QUOTENAME(name) + N';' " +
+                "FROM sys.check_constraints WHERE parent_object_id = OBJECT_ID(N'dbo.EventosPartida') " +
+                "AND definition LIKE N'%TipoEvento%'; " +
+                "IF LEN(@sql) > 0 EXEC sys.sp_executesql @sql"
+            };
+
+            try
+            {
+                using (SqlConnection con = Abrir(NombreBd))
+                {
+                    foreach (string lote in lotes)
+                        using (var cmd = new SqlCommand(lote, con))
+                        {
+                            cmd.CommandTimeout = 30;
+                            cmd.ExecuteNonQuery();
+                        }
+                }
+                historiaLista = true;
+            }
+            catch (Exception ex)
+            {
+                Registrar(ex);
+            }
+
+            // Catalogo: elementos nuevos de slime y textos de mision por zona (bases creadas con la version anterior).
+            try
+            {
+                using (SqlConnection con = Abrir(NombreBd))
+                using (var cmd = new SqlCommand(SqlCatalogoElementos, con))
+                {
+                    cmd.CommandTimeout = 30;
+                    cmd.ExecuteNonQuery();
+                }
+            }
+            catch (Exception ex)
+            {
+                Registrar(ex);
+            }
+        }
+
+        const string SqlCatalogoElementos =
+            "INSERT INTO dbo.TiposEnemigo (Codigo, Nombre, VidaMaxima) " +
+            "SELECT v.Codigo, v.Nombre, 25 FROM (VALUES " +
+            "('ELECTRICIDAD', N'Electricidad'), ('ROCA', N'Roca'), ('VAPOR', N'Vapor')) AS v(Codigo, Nombre) " +
+            "WHERE NOT EXISTS (SELECT 1 FROM dbo.TiposEnemigo t WHERE t.Codigo = v.Codigo); " +
+            "UPDATE dbo.Misiones SET Descripcion = N'Derrota a un slime LÍQUIDO en la Pradera.', " +
+            "Consejo = N'Este slime reduce el daño de tus ataques. Golpea sin pausa antes de que te desgaste.' WHERE Codigo = 'MISION_01'; " +
+            "UPDATE dbo.Misiones SET Descripcion = N'Derrota a un slime de FUEGO en las Ruinas.', " +
+            "Consejo = N'Este slime golpea más fuerte al contacto. Mantén la distancia y esquiva sus saltos.' WHERE Codigo = 'MISION_02'; " +
+            "UPDATE dbo.Misiones SET Descripcion = N'Derrota a un slime de VENENO en el Lago.', " +
+            "Consejo = N'El contacto con este slime te drena vida extra. No te quedes cerca de él.' WHERE Codigo = 'MISION_03'";
+
+        // ---------------------------------------------------------------
+        //  LECTURAS (directas, sin cola)
+        // ---------------------------------------------------------------
+
+        public ProgresoHistoria LeerHistoria(long partida)
+        {
+            if (!historiaLista) return null;
+
+            ProgresoHistoria progreso = null;
+            Leer(con =>
+            {
+                using (SqlCommand cmd = Comando(con, null,
+                    "SELECT Acto, ReinoActual, ReinosMascara, NodosGenesis, NodosOmega, IntroIris FROM dbo.Partidas WHERE PartidaId = @partida",
+                    Parametro("@partida", SqlDbType.BigInt, partida)))
+                using (SqlDataReader r = cmd.ExecuteReader())
+                {
+                    if (!r.Read()) return;
+
+                    progreso = new ProgresoHistoria
+                    {
+                        Acto = Convert.ToInt32(r["Acto"]),
+                        Reino = Convert.ToInt32(r["ReinoActual"]),
+                        ReinosMascara = Convert.ToInt32(r["ReinosMascara"]),
+                        NodosGenesis = Convert.ToInt32(r["NodosGenesis"]),
+                        NodosOmega = Convert.ToInt32(r["NodosOmega"]),
+                        IntroIris = Convert.ToBoolean(r["IntroIris"])
+                    };
+                }
+            });
+            return progreso;
+        }
+
+        public PartidaGuardada Buscar(string nombre)
         {
             PartidaGuardada encontrada = null;
-            Ejecutar((con, tx) => encontrada = LeerPartida(con, tx, nombre));
+            Leer(con => encontrada = LeerPartida(con, nombre));
             return encontrada;
         }
 
+        /// <summary>Ejecuta una lectura con su propia conexion. Si la BD aun no esta lista, no espera: devuelve sin datos.</summary>
+        void Leer(Action<SqlConnection> lectura)
+        {
+            if (!disponible) return;
+
+            EsperarEscriturasPendientes(EsperaLecturaMs);   // que lo recien guardado ya sea visible
+
+            try
+            {
+                using (SqlConnection con = Abrir(NombreBd))
+                    lectura(con);
+            }
+            catch (Exception ex)
+            {
+                Registrar(ex);
+            }
+        }
+
+        void EsperarEscriturasPendientes(int maximoMs)
+        {
+            var reloj = Stopwatch.StartNew();
+            lock (esperaCola)
+            {
+                while (Volatile.Read(ref pendientes) > 0)
+                {
+                    int restante = maximoMs - (int)reloj.ElapsedMilliseconds;
+                    if (restante <= 0) return;
+                    Monitor.Wait(esperaCola, restante);
+                }
+            }
+        }
+
+        // ---------------------------------------------------------------
+        //  ESCRITURAS (encoladas)
+        // ---------------------------------------------------------------
+
         public void Iniciar(Juego juego)
         {
-            partidaId = 0;
-            combateId = 0;
+            if (!disponible) return;
 
-            Ejecutar((con, tx) =>
+            Instantanea s = Capturar(juego, EstadoPartida.Activa);
+            Encolar((con, tx) =>
             {
-                Cadete cadete = juego.Cadete;
                 object existente = Escalar(con, tx,
                     "SELECT TOP (1) CadeteId FROM dbo.Cadetes WHERE Nombre = @nombre AND Activo = 1 ORDER BY CadeteId",
-                    "@nombre", cadete.Nombre);
+                    Parametro("@nombre", SqlDbType.NVarChar, s.Nombre, 20));
 
                 long cadeteId = existente != null
                     ? Convert.ToInt64(existente)
                     : Convert.ToInt64(Escalar(con, tx,
                         "INSERT INTO dbo.Cadetes (Nombre) OUTPUT INSERTED.CadeteId VALUES (@nombre)",
-                        "@nombre", cadete.Nombre));
+                        Parametro("@nombre", SqlDbType.NVarChar, s.Nombre, 20)));
 
                 long nueva = Convert.ToInt64(Escalar(con, tx,
                     "INSERT INTO dbo.Partidas (CadeteId, ClaseId) OUTPUT INSERTED.PartidaId " +
                     "SELECT @cadete, ClaseId FROM dbo.ClasesCadete WHERE Codigo = @clase",
-                    "@cadete", cadeteId,
-                    "@clase", juego.TipoPersonaje));
+                    Parametro("@cadete", SqlDbType.BigInt, cadeteId),
+                    Parametro("@clase", SqlDbType.VarChar, s.Clase, 20)));
 
                 NoConsulta(con, tx,
                     "INSERT INTO dbo.ProgresoMisiones (PartidaId, MisionId) SELECT @partida, MisionId FROM dbo.Misiones WHERE Activa = 1",
-                    "@partida", nueva);
+                    Parametro("@partida", SqlDbType.BigInt, nueva));
 
-                foreach (Enemigo enemigo in juego.Enemigos)
-                {
-                    NoConsulta(con, tx,
-                        "INSERT INTO dbo.EnemigosPartida (PartidaId, TipoEnemigoId, Fila, Columna, VidaActual) " +
-                        "SELECT @partida, TipoEnemigoId, @fila, @columna, @vida FROM dbo.TiposEnemigo WHERE Codigo = @tipo",
-                        "@partida", nueva,
-                        "@fila", enemigo.Fila,
-                        "@columna", enemigo.Columna,
-                        "@vida", enemigo.Vida,
-                        "@tipo", enemigo.Efecto);
-                }
-
-                EscribirEstado(con, tx, nueva, juego, EstadoPartida.Activa);
-                InsertarEvento(con, tx, nueva, "INICIO", "Cadete " + cadete.Nombre + " · " + juego.TipoPersonaje);
                 partidaId = nueva;
+                EscribirEstado(con, tx, s);
+                InsertarEvento(con, tx, nueva, "INICIO", "Cadete " + s.Nombre + " · " + s.Clase);
             });
         }
 
         public void Retomar(PartidaGuardada partida)
         {
-            partidaId = partida.PartidaId;
-            combateId = 0;
+            if (!disponible) return;
 
-            Ejecutar((con, tx) =>
+            long id = partida.PartidaId;
+            string nombre = partida.Nombre;
+            Encolar((con, tx) =>
             {
-                NoConsulta(con, tx,
-                    "UPDATE dbo.HistorialCombates SET Resultado = 'HUIDA', Huyo = 1, FechaFin = SYSDATETIME() " +
-                    "WHERE PartidaId = @partida AND Resultado = 'EN_CURSO'",
-                    "@partida", partida.PartidaId);
-                InsertarEvento(con, tx, partida.PartidaId, "RETOMADA", "Partida retomada por " + partida.Nombre);
+                partidaId = id;
+                InsertarEvento(con, tx, id, "RETOMADA", "Partida retomada por " + nombre);
             });
         }
 
         public void Guardar(Juego juego, string estado)
         {
-            if (partidaId == 0) return;
+            if (!disponible) return;
 
-            Ejecutar((con, tx) =>
+            Volatile.Write(ref guardadoPendiente, Capturar(juego, estado));
+
+            // Un solo marcador en cola por rafaga de guardados; al ejecutarse toma el estado mas reciente.
+            if (Interlocked.Exchange(ref marcadorEncolado, 1) != 0) return;
+
+            Encolar((con, tx) =>
             {
-                bool cerrarCombate = estado == EstadoPartida.Pausada && combateId != 0;
-                if (cerrarCombate) CerrarCombate(con, tx, juego, "HUIDA", true);
-                EscribirEstado(con, tx, partidaId, juego, estado);
-                if (cerrarCombate) combateId = 0;
-            });
-        }
-
-        public void IniciarCombate(Juego juego)
-        {
-            if (partidaId == 0) return;
-            combateId = 0;
-
-            Ejecutar((con, tx) =>
-            {
-                Enemigo enemigo = juego.Combate.Enemigo;
-                object id = Escalar(con, tx,
-                    "INSERT INTO dbo.HistorialCombates (PartidaId, EnemigoPartidaId, EraObjetivoMision) OUTPUT INSERTED.CombateId " +
-                    "SELECT @partida, EnemigoPartidaId, @objetivo FROM dbo.EnemigosPartida " +
-                    "WHERE PartidaId = @partida AND Fila = @fila AND Columna = @columna",
-                    "@partida", partidaId,
-                    "@objetivo", juego.ObjetivoMision,
-                    "@fila", enemigo.Fila,
-                    "@columna", enemigo.Columna);
-
-                if (id == null) return;
-                vidaJugadorInicio = juego.Cadete.Vida;
-                vidaEnemigoInicio = enemigo.Vida;
-                combateId = Convert.ToInt64(id);
-            });
-        }
-
-        public void FinalizarCombate(Juego juego, string resultado, bool huyo)
-        {
-            if (partidaId == 0 || combateId == 0) return;
-
-            Ejecutar((con, tx) =>
-            {
-                CerrarCombate(con, tx, juego, resultado, huyo);
-                combateId = 0;
+                Volatile.Write(ref marcadorEncolado, 0);
+                Instantanea s = Interlocked.Exchange(ref guardadoPendiente, null);
+                if (s != null && partidaId != 0) EscribirEstado(con, tx, s);
             });
         }
 
         public void Evento(string tipo, string descripcion)
         {
-            if (partidaId == 0) return;
-            Ejecutar((con, tx) => InsertarEvento(con, tx, partidaId, tipo, descripcion));
+            if (!disponible) return;
+            Encolar((con, tx) =>
+            {
+                if (partidaId != 0) InsertarEvento(con, tx, partidaId, tipo, descripcion);
+            });
         }
 
-        void CerrarCombate(SqlConnection con, SqlTransaction tx, Juego juego, string resultado, bool huyo)
-        {
-            int danioJugador = Math.Max(0, vidaEnemigoInicio - juego.Combate.Enemigo.Vida);
-            int danioEnemigo = Math.Max(0, vidaJugadorInicio - juego.Cadete.Vida);
-
-            NoConsulta(con, tx,
-                "UPDATE dbo.HistorialCombates SET FechaFin = SYSDATETIME(), DanioTotalJugador = @danioJugador, " +
-                "DanioTotalEnemigo = @danioEnemigo, Resultado = @resultado, Huyo = @huyo WHERE CombateId = @combate",
-                "@danioJugador", danioJugador,
-                "@danioEnemigo", danioEnemigo,
-                "@resultado", resultado,
-                "@huyo", huyo,
-                "@combate", combateId);
-        }
-
-        void EscribirEstado(SqlConnection con, SqlTransaction tx, long partida, Juego juego, string estado)
+        static Instantanea Capturar(Juego juego, string estado)
         {
             Cadete cadete = juego.Cadete;
-            bool cerrada = estado == EstadoPartida.Finalizada || estado == EstadoPartida.Derrota;
-
-            NoConsulta(con, tx,
-                "UPDATE dbo.Partidas SET Estado = @estado, FechaActualizacion = SYSDATETIME(), " +
-                "FechaFin = CASE WHEN @cerrada = 1 THEN SYSDATETIME() ELSE NULL END, " +
-                "Energia = @energia, Estabilidad = @estabilidad, Vida = @vida, Poder = @poder, Experiencia = @experiencia, " +
-                "TurnosCapacidad = @turnos, TieneArma = @arma, MisionIndice = @mision, Distancia = @distancia, " +
-                "BaseFila = @baseFila, BaseColumna = @baseColumna, GenesisFila = @genesisFila, GenesisColumna = @genesisColumna, " +
-                "Tick = @tick WHERE PartidaId = @partida",
-                "@estado", estado,
-                "@cerrada", cerrada,
-                "@energia", cadete.Energia,
-                "@estabilidad", cadete.Estabilidad,
-                "@vida", cadete.Vida,
-                "@poder", cadete.Poder,
-                "@experiencia", cadete.Experiencia,
-                "@turnos", cadete.TurnosCapacidad,
-                "@arma", juego.TieneArma,
-                "@mision", juego.MisionIndice,
-                "@distancia", juego.Distancia,
-                "@baseFila", juego.BFila,
-                "@baseColumna", juego.BCol,
-                "@genesisFila", juego.GFila,
-                "@genesisColumna", juego.GCol,
-                "@tick", (long)juego.Tick,
-                "@partida", partida);
-
-            EscribirMisiones(con, tx, partida, juego);
-            EscribirEnemigos(con, tx, partida, juego);
-            EscribirCeldas(con, tx, partida, juego);
-
-            NoConsulta(con, tx,
-                "UPDATE inv SET Cantidad = @cantidad FROM dbo.Inventario inv " +
-                "INNER JOIN dbo.Items it ON it.ItemId = inv.ItemId WHERE inv.PartidaId = @partida AND it.Codigo = 'BOTIQUIN'; " +
-                "IF @@ROWCOUNT = 0 INSERT INTO dbo.Inventario (PartidaId, ItemId, Cantidad) " +
-                "SELECT @partida, ItemId, @cantidad FROM dbo.Items WHERE Codigo = 'BOTIQUIN'",
-                "@cantidad", cadete.Recursos,
-                "@partida", partida);
-        }
-
-        void EscribirMisiones(SqlConnection con, SqlTransaction tx, long partida, Juego juego)
-        {
+            var json = new StringBuilder("[");
             for (int i = 0; i < juego.Misiones.Count; i++)
             {
-                Mision mision = juego.Misiones[i];
-                NoConsulta(con, tx,
-                    "UPDATE pm SET ObjetivoCumplido = @objetivo, Completada = @completada, " +
-                    "FechaObjetivo = CASE WHEN @objetivo = 1 AND pm.FechaObjetivo IS NULL THEN SYSDATETIME() ELSE pm.FechaObjetivo END, " +
-                    "FechaCompletada = CASE WHEN @completada = 1 AND pm.FechaCompletada IS NULL THEN SYSDATETIME() ELSE pm.FechaCompletada END " +
-                    "FROM dbo.ProgresoMisiones pm INNER JOIN dbo.Misiones m ON m.MisionId = pm.MisionId " +
-                    "WHERE pm.PartidaId = @partida AND m.Orden = @orden",
-                    "@objetivo", mision.ObjetivoCumplido,
-                    "@completada", mision.Completada,
-                    "@partida", partida,
-                    "@orden", i + 1);
+                Mision m = juego.Misiones[i];
+                if (i > 0) json.Append(',');
+                json.Append("{\"o\":").Append(i + 1)
+                    .Append(",\"ob\":").Append(m.ObjetivoCumplido ? 1 : 0)
+                    .Append(",\"c\":").Append(m.Completada ? 1 : 0).Append('}');
+            }
+            json.Append(']');
+
+            return new Instantanea
+            {
+                Estado = estado,
+                Nombre = cadete.Nombre,
+                Clase = juego.TipoPersonaje,
+                Energia = cadete.Energia,
+                Estabilidad = cadete.Estabilidad,
+                Vida = cadete.Vida,
+                Poder = cadete.Poder,
+                Experiencia = cadete.Experiencia,
+                TurnosCapacidad = cadete.TurnosCapacidad,
+                Recursos = cadete.Recursos,
+                TieneArma = juego.TieneArma,
+                MisionIndice = juego.MisionIndice,
+                BaseFila = juego.BFila,
+                BaseColumna = juego.BCol,
+                Tick = juego.Tick,
+                MisionesJson = json.ToString(),
+                Historia = juego.CapturarHistoria()
+            };
+        }
+
+        // ---------------------------------------------------------------
+        //  HILO DE FONDO
+        // ---------------------------------------------------------------
+
+        void IniciarHilo()
+        {
+            hilo = new Thread(Bucle) { IsBackground = true, Name = "NEXUS-BD" };
+            hilo.Start();
+        }
+
+        void Encolar(Action<SqlConnection, SqlTransaction> trabajo)
+        {
+            Interlocked.Increment(ref pendientes);
+            try
+            {
+                cola.Add(trabajo);
+            }
+            catch (InvalidOperationException)
+            {
+                // La cola ya se cerro (la aplicacion esta terminando).
+                TerminoTrabajo();
             }
         }
 
-        void EscribirEnemigos(SqlConnection con, SqlTransaction tx, long partida, Juego juego)
+        void TerminoTrabajo()
         {
-            NoConsulta(con, tx,
-                "UPDATE dbo.EnemigosPartida SET Derrotado = 1, VidaActual = 0, FechaDerrota = SYSDATETIME() " +
-                "WHERE PartidaId = @partida AND Derrotado = 0",
-                "@partida", partida);
+            Interlocked.Decrement(ref pendientes);
+            lock (esperaCola) Monitor.PulseAll(esperaCola);
+        }
 
-            foreach (Enemigo enemigo in juego.Enemigos)
+        void Bucle()
+        {
+            var lote = new System.Collections.Generic.List<Action<SqlConnection, SqlTransaction>>(TrabajosPorLote);
+
+            foreach (var primero in cola.GetConsumingEnumerable())
             {
-                NoConsulta(con, tx,
-                    "UPDATE dbo.EnemigosPartida SET Derrotado = 0, VidaActual = @vida, FechaDerrota = NULL " +
-                    "WHERE PartidaId = @partida AND Fila = @fila AND Columna = @columna",
-                    "@vida", enemigo.Vida,
-                    "@partida", partida,
-                    "@fila", enemigo.Fila,
-                    "@columna", enemigo.Columna);
+                lote.Clear();
+                lote.Add(primero);
+
+                Action<SqlConnection, SqlTransaction> otro;
+                while (lote.Count < TrabajosPorLote && cola.TryTake(out otro))
+                    lote.Add(otro);
+
+                EjecutarLote(lote);
             }
         }
 
-        void EscribirCeldas(SqlConnection con, SqlTransaction tx, long partida, Juego juego)
+        /// <summary>Una sola conexion por lote de trabajos; cada trabajo en su propia transaccion.</summary>
+        void EjecutarLote(System.Collections.Generic.List<Action<SqlConnection, SqlTransaction>> lote)
         {
-            for (int f = 0; f < juego.Explorada.GetLength(0); f++)
+            SqlConnection con = null;
+            try
             {
-                for (int c = 0; c < juego.Explorada.GetLength(1); c++)
+                con = Abrir(NombreBd);
+            }
+            catch (Exception ex)
+            {
+                disponible = false;
+                Registrar(ex);
+            }
+
+            foreach (var trabajo in lote)
+            {
+                try
                 {
-                    if (!juego.Explorada[f, c]) continue;
-
-                    NoConsulta(con, tx,
-                        "UPDATE dbo.ExploracionCeldas SET RecursoRecogido = @consumida " +
-                        "WHERE PartidaId = @partida AND Fila = @fila AND Columna = @columna; " +
-                        "IF @@ROWCOUNT = 0 INSERT INTO dbo.ExploracionCeldas (PartidaId, Fila, Columna, Explorada, RecursoRecogido) " +
-                        "VALUES (@partida, @fila, @columna, 1, @consumida)",
-                        "@consumida", juego.CeldaConsumida(f, c),
-                        "@partida", partida,
-                        "@fila", f,
-                        "@columna", c);
+                    if (con != null)
+                    {
+                        using (SqlTransaction tx = con.BeginTransaction())
+                        {
+                            try
+                            {
+                                trabajo(con, tx);
+                                tx.Commit();
+                            }
+                            catch
+                            {
+                                try { tx.Rollback(); } catch { }
+                                throw;
+                            }
+                        }
+                    }
                 }
+                catch (Exception ex)
+                {
+                    Registrar(ex);
+                }
+                finally
+                {
+                    TerminoTrabajo();
+                }
+            }
+
+            if (con != null) con.Dispose();
+        }
+
+        /// <summary>Espera a que se escriba lo pendiente y detiene el hilo. Llamar al cerrar la aplicacion.</summary>
+        public void Detener()
+        {
+            cola.CompleteAdding();
+            Thread t = hilo;
+            if (t != null && t.IsAlive) t.Join(EsperaCierreMs);
+        }
+
+        // ---------------------------------------------------------------
+        //  SENTENCIAS
+        // ---------------------------------------------------------------
+
+        void EscribirEstado(SqlConnection con, SqlTransaction tx, Instantanea s)
+        {
+            bool cerrada = s.Estado == EstadoPartida.Finalizada || s.Estado == EstadoPartida.Derrota;
+            bool conHistoria = historiaLista;
+
+            string sql = SqlEstado.Replace("{HISTORIA}", conHistoria ? SqlHistoria : "") + SqlMisiones + SqlInventario;
+
+            using (var cmd = new SqlCommand(sql, con, tx))
+            {
+                cmd.CommandTimeout = 10;
+                P(cmd, "@estado", SqlDbType.VarChar, s.Estado, 15);
+                P(cmd, "@cerrada", SqlDbType.Bit, cerrada);
+                P(cmd, "@energia", SqlDbType.TinyInt, (byte)s.Energia);
+                P(cmd, "@estabilidad", SqlDbType.TinyInt, (byte)s.Estabilidad);
+                P(cmd, "@vida", SqlDbType.TinyInt, (byte)s.Vida);
+                P(cmd, "@poder", SqlDbType.TinyInt, (byte)s.Poder);
+                P(cmd, "@experiencia", SqlDbType.Int, s.Experiencia);
+                P(cmd, "@turnos", SqlDbType.TinyInt, (byte)s.TurnosCapacidad);
+                P(cmd, "@arma", SqlDbType.Bit, s.TieneArma);
+                P(cmd, "@mision", SqlDbType.TinyInt, (byte)s.MisionIndice);
+                P(cmd, "@baseFila", SqlDbType.SmallInt, (short)s.BaseFila);
+                P(cmd, "@baseColumna", SqlDbType.SmallInt, (short)s.BaseColumna);
+                P(cmd, "@tick", SqlDbType.BigInt, s.Tick);
+                P(cmd, "@partida", SqlDbType.BigInt, partidaId);
+                P(cmd, "@misiones", SqlDbType.NVarChar, s.MisionesJson, -1);
+                P(cmd, "@cantidad", SqlDbType.Int, s.Recursos);
+
+                if (conHistoria)
+                {
+                    ProgresoHistoria h = s.Historia;
+                    P(cmd, "@acto", SqlDbType.Int, h.Acto);
+                    P(cmd, "@reino", SqlDbType.Int, h.Reino);
+                    P(cmd, "@mascara", SqlDbType.Int, h.ReinosMascara);
+                    P(cmd, "@genesis", SqlDbType.Int, h.NodosGenesis);
+                    P(cmd, "@omega", SqlDbType.Int, h.NodosOmega);
+                    P(cmd, "@intro", SqlDbType.Bit, h.IntroIris);
+                }
+
+                cmd.ExecuteNonQuery();
             }
         }
 
@@ -298,25 +527,25 @@ public PartidaGuardada Buscar(string nombre)
         {
             NoConsulta(con, tx,
                 "INSERT INTO dbo.EventosPartida (PartidaId, TipoEvento, Descripcion) VALUES (@partida, @tipo, @descripcion)",
-                "@partida", partida,
-                "@tipo", Recortar(tipo, 30),
-                "@descripcion", Recortar(descripcion, 500));
+                Parametro("@partida", SqlDbType.BigInt, partida),
+                Parametro("@tipo", SqlDbType.VarChar, Recortar(tipo, 30), 30),
+                Parametro("@descripcion", SqlDbType.NVarChar, Recortar(descripcion, 500), 500));
         }
 
-        static PartidaGuardada LeerPartida(SqlConnection con, SqlTransaction tx, string nombre)
+        static PartidaGuardada LeerPartida(SqlConnection con, string nombre)
         {
             PartidaGuardada partida = null;
 
-            using (SqlCommand cmd = Comando(con, tx,
+            using (SqlCommand cmd = Comando(con, null,
                 "SELECT TOP (1) p.PartidaId, c.Nombre, cc.Codigo AS Clase, p.FechaActualizacion, p.Energia, p.Estabilidad, " +
-                "p.Vida, p.Poder, p.Experiencia, p.TurnosCapacidad, p.TieneArma, p.MisionIndice, p.Distancia, " +
-                "p.BaseFila, p.BaseColumna, p.GenesisFila, p.GenesisColumna " +
+                "p.Vida, p.Poder, p.Experiencia, p.TurnosCapacidad, p.TieneArma, p.MisionIndice, " +
+                "p.BaseFila, p.BaseColumna " +
                 "FROM dbo.Partidas p " +
                 "INNER JOIN dbo.Cadetes c ON c.CadeteId = p.CadeteId " +
                 "INNER JOIN dbo.ClasesCadete cc ON cc.ClaseId = p.ClaseId " +
                 "WHERE c.Nombre = @nombre AND c.Activo = 1 AND p.Estado IN ('ACTIVA', 'PAUSADA') AND p.Vida > 0 " +
                 "ORDER BY p.FechaActualizacion DESC, p.PartidaId DESC",
-                "@nombre", nombre))
+                Parametro("@nombre", SqlDbType.NVarChar, nombre, 20)))
             using (SqlDataReader r = cmd.ExecuteReader())
             {
                 if (!r.Read()) return null;
@@ -335,23 +564,20 @@ public PartidaGuardada Buscar(string nombre)
                     TurnosCapacidad = Convert.ToInt32(r["TurnosCapacidad"]),
                     TieneArma = Convert.ToBoolean(r["TieneArma"]),
                     MisionIndice = Convert.ToInt32(r["MisionIndice"]),
-                    Distancia = Convert.ToInt32(r["Distancia"]),
                     BaseFila = Convert.ToInt32(r["BaseFila"]),
-                    BaseColumna = Convert.ToInt32(r["BaseColumna"]),
-                    GenesisFila = Convert.ToInt32(r["GenesisFila"]),
-                    GenesisColumna = Convert.ToInt32(r["GenesisColumna"])
+                    BaseColumna = Convert.ToInt32(r["BaseColumna"])
                 };
             }
 
-            partida.Botiquines = Convert.ToInt32(Escalar(con, tx,
+            partida.Botiquines = Convert.ToInt32(Escalar(con, null,
                 "SELECT ISNULL(SUM(i.Cantidad), 0) FROM dbo.Inventario i " +
                 "INNER JOIN dbo.Items it ON it.ItemId = i.ItemId WHERE i.PartidaId = @partida AND it.Codigo = 'BOTIQUIN'",
-                "@partida", partida.PartidaId));
+                Parametro("@partida", SqlDbType.BigInt, partida.PartidaId)));
 
-            using (SqlCommand cmd = Comando(con, tx,
+            using (SqlCommand cmd = Comando(con, null,
                 "SELECT m.Orden, pm.ObjetivoCumplido, pm.Completada FROM dbo.ProgresoMisiones pm " +
                 "INNER JOIN dbo.Misiones m ON m.MisionId = pm.MisionId WHERE pm.PartidaId = @partida ORDER BY m.Orden",
-                "@partida", partida.PartidaId))
+                Parametro("@partida", SqlDbType.BigInt, partida.PartidaId)))
             using (SqlDataReader r = cmd.ExecuteReader())
             {
                 while (r.Read())
@@ -365,89 +591,19 @@ public PartidaGuardada Buscar(string nombre)
                 }
             }
 
-            using (SqlCommand cmd = Comando(con, tx,
-                "SELECT e.Fila, e.Columna, t.Codigo, e.VidaActual FROM dbo.EnemigosPartida e " +
-                "INNER JOIN dbo.TiposEnemigo t ON t.TipoEnemigoId = e.TipoEnemigoId " +
-                "WHERE e.PartidaId = @partida AND e.Derrotado = 0 ORDER BY e.EnemigoPartidaId",
-                "@partida", partida.PartidaId))
-            using (SqlDataReader r = cmd.ExecuteReader())
-            {
-                while (r.Read())
-                {
-                    partida.Enemigos.Add(new EnemigoGuardado
-                    {
-                        Fila = Convert.ToInt32(r["Fila"]),
-                        Columna = Convert.ToInt32(r["Columna"]),
-                        Efecto = Convert.ToString(r["Codigo"]),
-                        Vida = Convert.ToInt32(r["VidaActual"])
-                    });
-                }
-            }
-
-            using (SqlCommand cmd = Comando(con, tx,
-                "SELECT Fila, Columna, Explorada, RecursoRecogido FROM dbo.ExploracionCeldas WHERE PartidaId = @partida",
-                "@partida", partida.PartidaId))
-            using (SqlDataReader r = cmd.ExecuteReader())
-            {
-                while (r.Read())
-                {
-                    partida.Celdas.Add(new CeldaGuardada
-                    {
-                        Fila = Convert.ToInt32(r["Fila"]),
-                        Columna = Convert.ToInt32(r["Columna"]),
-                        Explorada = Convert.ToBoolean(r["Explorada"]),
-                        Consumida = Convert.ToBoolean(r["RecursoRecogido"])
-                    });
-                }
-            }
-
             return partida;
         }
 
-        bool Ejecutar(Action<SqlConnection, SqlTransaction> operacion)
-        {
-            lock (bloqueo)
-            {
-                if (!Disponible) return false;
-
-                SqlConnection con;
-                try
-                {
-                    con = Abrir(NombreBd);
-                }
-                catch (Exception ex)
-                {
-                    Disponible = false;
-                    Registrar(ex);
-                    return false;
-                }
-
-                using (con)
-                {
-                    try
-                    {
-                        using (SqlTransaction tx = con.BeginTransaction())
-                        {
-                            operacion(con, tx);
-                            tx.Commit();
-                        }
-                        return true;
-                    }
-                    catch (Exception ex)
-                    {
-                        Registrar(ex);
-                        return false;
-                    }
-                }
-            }
-        }
+        // ---------------------------------------------------------------
+        //  ESQUEMA Y CONEXION
+        // ---------------------------------------------------------------
 
         bool EsquemaListo()
         {
             try
             {
                 using (SqlConnection con = Abrir(NombreBd))
-                using (SqlCommand cmd = new SqlCommand("SELECT OBJECT_ID(N'dbo.Partidas')", con))
+                using (var cmd = new SqlCommand("SELECT OBJECT_ID(N'dbo.Partidas')", con))
                 {
                     object id = cmd.ExecuteScalar();
                     return id != null && id != DBNull.Value;
@@ -465,7 +621,7 @@ public PartidaGuardada Buscar(string nombre)
             {
                 foreach (string lote in DividirLotes(LeerEsquema()))
                 {
-                    using (SqlCommand cmd = new SqlCommand(lote, con))
+                    using (var cmd = new SqlCommand(lote, con))
                     {
                         cmd.CommandTimeout = 90;
                         cmd.ExecuteNonQuery();
@@ -518,28 +674,43 @@ public PartidaGuardada Buscar(string nombre)
 
         void Registrar(Exception ex)
         {
-            UltimoError = ex.Message;
+            ultimoError = ex.Message;
             Debug.WriteLine("NEXUS BD: " + ex);
         }
 
-        static SqlCommand Comando(SqlConnection con, SqlTransaction tx, string sql, params object[] pares)
+        // ---------------------------------------------------------------
+        //  PARAMETROS TIPADOS (sin AddWithValue)
+        // ---------------------------------------------------------------
+
+        static SqlParameter Parametro(string nombre, SqlDbType tipo, object valor, int tamano = 0)
+        {
+            var p = tamano != 0 ? new SqlParameter(nombre, tipo, tamano) : new SqlParameter(nombre, tipo);
+            p.Value = valor ?? DBNull.Value;
+            return p;
+        }
+
+        static void P(SqlCommand cmd, string nombre, SqlDbType tipo, object valor, int tamano = 0)
+        {
+            cmd.Parameters.Add(Parametro(nombre, tipo, valor, tamano));
+        }
+
+        static SqlCommand Comando(SqlConnection con, SqlTransaction tx, string sql, params SqlParameter[] parametros)
         {
             var cmd = new SqlCommand(sql, con, tx);
             cmd.CommandTimeout = 10;
-            for (int i = 0; i + 1 < pares.Length; i += 2)
-                cmd.Parameters.AddWithValue((string)pares[i], pares[i + 1] ?? DBNull.Value);
+            if (parametros.Length > 0) cmd.Parameters.AddRange(parametros);
             return cmd;
         }
 
-        static int NoConsulta(SqlConnection con, SqlTransaction tx, string sql, params object[] pares)
+        static int NoConsulta(SqlConnection con, SqlTransaction tx, string sql, params SqlParameter[] parametros)
         {
-            using (SqlCommand cmd = Comando(con, tx, sql, pares))
+            using (SqlCommand cmd = Comando(con, tx, sql, parametros))
                 return cmd.ExecuteNonQuery();
         }
 
-        static object Escalar(SqlConnection con, SqlTransaction tx, string sql, params object[] pares)
+        static object Escalar(SqlConnection con, SqlTransaction tx, string sql, params SqlParameter[] parametros)
         {
-            using (SqlCommand cmd = Comando(con, tx, sql, pares))
+            using (SqlCommand cmd = Comando(con, tx, sql, parametros))
             {
                 object valor = cmd.ExecuteScalar();
                 return valor == DBNull.Value ? null : valor;

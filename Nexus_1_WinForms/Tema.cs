@@ -37,6 +37,9 @@ namespace WinForms
         EnemigoVeneno,
         EnemigoFuego,
         EnemigoLiquido,
+        EnemigoElectricidad,
+        EnemigoRoca,
+        EnemigoVapor,
         EnemigoOjo,
         EnemigoPupila,
         ClaseFisico,
@@ -47,7 +50,9 @@ namespace WinForms
         CadetePiernas,
         CombateCieloArriba,
         CombateCieloAbajo,
-        CombateSuelo
+        CombateSuelo,
+        ParallaxLejos,
+        ParallaxMedio
     }
 
     public sealed class Tema
@@ -113,6 +118,9 @@ namespace WinForms
             { Rol.EnemigoVeneno, Color.FromArgb(50, 205, 50) },
             { Rol.EnemigoFuego, Color.FromArgb(255, 69, 0) },
             { Rol.EnemigoLiquido, Color.FromArgb(0, 191, 255) },
+            { Rol.EnemigoElectricidad, Color.FromArgb(255, 235, 60) },
+            { Rol.EnemigoRoca, Color.FromArgb(140, 120, 100) },
+            { Rol.EnemigoVapor, Color.FromArgb(200, 220, 235) },
             { Rol.EnemigoOjo, Color.FromArgb(255, 255, 255) },
             { Rol.EnemigoPupila, Color.FromArgb(0, 0, 0) },
             { Rol.ClaseFisico, Color.FromArgb(255, 69, 0) },
@@ -123,7 +131,9 @@ namespace WinForms
             { Rol.CadetePiernas, Color.FromArgb(60, 70, 110) },
             { Rol.CombateCieloArriba, Color.FromArgb(30, 36, 66) },
             { Rol.CombateCieloAbajo, Color.FromArgb(14, 16, 28) },
-            { Rol.CombateSuelo, Color.FromArgb(40, 46, 70) }
+            { Rol.CombateSuelo, Color.FromArgb(40, 46, 70) },
+            { Rol.ParallaxLejos, Color.FromArgb(22, 28, 52) },
+            { Rol.ParallaxMedio, Color.FromArgb(30, 38, 70) }
         });
 
         public static readonly Tema Claro = new Tema("Claro", new Dictionary<Rol, Color>
@@ -159,6 +169,9 @@ namespace WinForms
             { Rol.EnemigoVeneno, Color.FromArgb(60, 170, 60) },
             { Rol.EnemigoFuego, Color.FromArgb(235, 90, 30) },
             { Rol.EnemigoLiquido, Color.FromArgb(40, 150, 220) },
+            { Rol.EnemigoElectricidad, Color.FromArgb(225, 190, 0) },
+            { Rol.EnemigoRoca, Color.FromArgb(130, 110, 90) },
+            { Rol.EnemigoVapor, Color.FromArgb(150, 180, 205) },
             { Rol.EnemigoOjo, Color.FromArgb(255, 255, 255) },
             { Rol.EnemigoPupila, Color.FromArgb(20, 20, 30) },
             { Rol.ClaseFisico, Color.FromArgb(220, 80, 40) },
@@ -169,7 +182,9 @@ namespace WinForms
             { Rol.CadetePiernas, Color.FromArgb(70, 80, 130) },
             { Rol.CombateCieloArriba, Color.FromArgb(170, 200, 240) },
             { Rol.CombateCieloAbajo, Color.FromArgb(225, 235, 250) },
-            { Rol.CombateSuelo, Color.FromArgb(160, 170, 195) }
+            { Rol.CombateSuelo, Color.FromArgb(160, 170, 195) },
+            { Rol.ParallaxLejos, Color.FromArgb(190, 205, 232) },
+            { Rol.ParallaxMedio, Color.FromArgb(170, 186, 218) }
         });
 
         public static readonly Tema Fosforo = new Tema("Fosforo", new Dictionary<Rol, Color>
@@ -205,6 +220,9 @@ namespace WinForms
             { Rol.EnemigoVeneno, Color.FromArgb(120, 255, 60) },
             { Rol.EnemigoFuego, Color.FromArgb(255, 160, 60) },
             { Rol.EnemigoLiquido, Color.FromArgb(60, 220, 220) },
+            { Rol.EnemigoElectricidad, Color.FromArgb(230, 255, 80) },
+            { Rol.EnemigoRoca, Color.FromArgb(110, 150, 100) },
+            { Rol.EnemigoVapor, Color.FromArgb(170, 255, 225) },
             { Rol.EnemigoOjo, Color.FromArgb(230, 255, 230) },
             { Rol.EnemigoPupila, Color.FromArgb(4, 12, 6) },
             { Rol.ClaseFisico, Color.FromArgb(255, 150, 80) },
@@ -215,7 +233,9 @@ namespace WinForms
             { Rol.CadetePiernas, Color.FromArgb(20, 80, 45) },
             { Rol.CombateCieloArriba, Color.FromArgb(10, 40, 24) },
             { Rol.CombateCieloAbajo, Color.FromArgb(4, 14, 8) },
-            { Rol.CombateSuelo, Color.FromArgb(14, 50, 28) }
+            { Rol.CombateSuelo, Color.FromArgb(14, 50, 28) },
+            { Rol.ParallaxLejos, Color.FromArgb(8, 28, 14) },
+            { Rol.ParallaxMedio, Color.FromArgb(12, 40, 22) }
         });
 
         public static readonly IReadOnlyList<Tema> Todos = new Tema[] { Oscuro, Claro, Fosforo };

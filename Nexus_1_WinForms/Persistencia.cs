@@ -18,22 +18,6 @@ namespace WinForms
         public bool Completada { get; set; }
     }
 
-    public sealed class EnemigoGuardado
-    {
-        public int Fila { get; set; }
-        public int Columna { get; set; }
-        public string Efecto { get; set; }
-        public int Vida { get; set; }
-    }
-
-    public sealed class CeldaGuardada
-    {
-        public int Fila { get; set; }
-        public int Columna { get; set; }
-        public bool Explorada { get; set; }
-        public bool Consumida { get; set; }
-    }
-
     public sealed class PartidaGuardada
     {
         public long PartidaId { get; set; }
@@ -49,24 +33,21 @@ namespace WinForms
         public bool TieneArma { get; set; }
         public int Botiquines { get; set; }
         public int MisionIndice { get; set; }
-        public int Distancia { get; set; }
         public int BaseFila { get; set; }
         public int BaseColumna { get; set; }
-        public int GenesisFila { get; set; }
-        public int GenesisColumna { get; set; }
         public List<MisionGuardada> Misiones { get; } = new List<MisionGuardada>();
-        public List<EnemigoGuardado> Enemigos { get; } = new List<EnemigoGuardado>();
-        public List<CeldaGuardada> Celdas { get; } = new List<CeldaGuardada>();
     }
 
+    /// <summary>
+    /// Guardar y Evento no deben bloquear el hilo de juego: las implementaciones reales
+    /// los encolan y los escriben en segundo plano.
+    /// </summary>
     public interface IPersistencia
     {
         PartidaGuardada Buscar(string nombre);
         void Iniciar(Juego juego);
         void Retomar(PartidaGuardada partida);
         void Guardar(Juego juego, string estado);
-        void IniciarCombate(Juego juego);
-        void FinalizarCombate(Juego juego, string resultado, bool huyo);
         void Evento(string tipo, string descripcion);
     }
 
@@ -76,8 +57,6 @@ namespace WinForms
         public void Iniciar(Juego juego) { }
         public void Retomar(PartidaGuardada partida) { }
         public void Guardar(Juego juego, string estado) { }
-        public void IniciarCombate(Juego juego) { }
-        public void FinalizarCombate(Juego juego, string resultado, bool huyo) { }
         public void Evento(string tipo, string descripcion) { }
     }
 }

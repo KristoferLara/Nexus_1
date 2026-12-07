@@ -117,6 +117,14 @@ BEGIN
         GenesisColumna     SMALLINT NOT NULL CONSTRAINT DF_Partidas_GenesisCol DEFAULT (0),
         Tick               BIGINT NOT NULL CONSTRAINT DF_Partidas_Tick DEFAULT (0),
 
+        -- Historia: acto, reino actual, reinos desbloqueados y nodos despejados.
+        Acto               INT NOT NULL CONSTRAINT DF_Partidas_Acto DEFAULT (0),
+        ReinoActual        INT NOT NULL CONSTRAINT DF_Partidas_ReinoActual DEFAULT (0),
+        ReinosMascara      INT NOT NULL CONSTRAINT DF_Partidas_ReinosMascara DEFAULT (1),
+        NodosGenesis       INT NOT NULL CONSTRAINT DF_Partidas_NodosGenesis DEFAULT (0),
+        NodosOmega         INT NOT NULL CONSTRAINT DF_Partidas_NodosOmega DEFAULT (0),
+        IntroIris          BIT NOT NULL CONSTRAINT DF_Partidas_IntroIris DEFAULT (0),
+
         CONSTRAINT FK_Partidas_Cadetes FOREIGN KEY (CadeteId) REFERENCES dbo.Cadetes(CadeteId),
         CONSTRAINT FK_Partidas_Clases FOREIGN KEY (ClaseId) REFERENCES dbo.ClasesCadete(ClaseId),
         CONSTRAINT CK_Partidas_Estado CHECK (Estado IN ('ACTIVA','PAUSADA','FINALIZADA','DERROTA')),
@@ -128,6 +136,19 @@ BEGIN
         CONSTRAINT CK_Partidas_Turnos CHECK (TurnosCapacidad BETWEEN 0 AND 3),
         CONSTRAINT CK_Partidas_Progreso CHECK (MisionIndice BETWEEN 0 AND 3 AND Distancia >= 0 AND Tick >= 0)
     );
+END;
+GO
+
+/* Migracion: agrega las columnas de historia a bases creadas antes de esta version. */
+IF COL_LENGTH(N'dbo.Partidas', N'Acto') IS NULL
+BEGIN
+    ALTER TABLE dbo.Partidas ADD
+        Acto          INT NOT NULL CONSTRAINT DF_Partidas_Acto DEFAULT (0),
+        ReinoActual   INT NOT NULL CONSTRAINT DF_Partidas_ReinoActual DEFAULT (0),
+        ReinosMascara INT NOT NULL CONSTRAINT DF_Partidas_ReinosMascara DEFAULT (1),
+        NodosGenesis  INT NOT NULL CONSTRAINT DF_Partidas_NodosGenesis DEFAULT (0),
+        NodosOmega    INT NOT NULL CONSTRAINT DF_Partidas_NodosOmega DEFAULT (0),
+        IntroIris     BIT NOT NULL CONSTRAINT DF_Partidas_IntroIris DEFAULT (0);
 END;
 GO
 
@@ -287,11 +308,14 @@ BEGIN
 END;
 GO
 
-IF NOT EXISTS (SELECT 1 FROM dbo.TiposEnemigo)
-BEGIN
-    INSERT INTO dbo.TiposEnemigo (Codigo, Nombre, VidaMaxima)
-    VALUES ('LIQUIDO', N'Líquido', 25), ('FUEGO', N'Fuego', 25), ('VENENO', N'Veneno', 25);
-END;
+/* Elementos de slime. Se inserta fila por fila para poder ampliar el catalogo en bases ya creadas. */
+INSERT INTO dbo.TiposEnemigo (Codigo, Nombre, VidaMaxima)
+SELECT v.Codigo, v.Nombre, 25
+FROM (VALUES
+    ('LIQUIDO', N'Líquido'), ('FUEGO', N'Fuego'), ('VENENO', N'Veneno'),
+    ('ELECTRICIDAD', N'Electricidad'), ('ROCA', N'Roca'), ('VAPOR', N'Vapor')
+) AS v(Codigo, Nombre)
+WHERE NOT EXISTS (SELECT 1 FROM dbo.TiposEnemigo t WHERE t.Codigo = v.Codigo);
 GO
 
 IF NOT EXISTS (SELECT 1 FROM dbo.Misiones)
@@ -300,15 +324,24 @@ BEGIN
         (Codigo, Nombre, Descripcion, TipoEnemigoId, Consejo, RecompensaPoder, RecompensaXP, Orden)
     SELECT v.Codigo, v.Nombre, v.Descripcion, t.TipoEnemigoId, v.Consejo, v.Poder, v.XP, v.Orden
     FROM (VALUES
-        ('MISION_01', N'EL PRIMER OBJETIVO', N'Derrota al enemigo LIQUIDO (6,5).', 'LIQUIDO',
-         N'Este enemigo reduce el daño de tus ataques. Ataca rápido antes de que te desgaste.', 20, 50, 1),
-        ('MISION_02', N'LA PRUEBA DE FUEGO', N'Derrota al enemigo FUEGO (4,8).', 'FUEGO',
-         N'Este enemigo golpea cada vez más fuerte. Cuida tu vida y no alargues el combate.', 20, 50, 2),
-        ('MISION_03', N'EL ÚLTIMO VENENO', N'Derrota al enemigo VENENO (2,3).', 'VENENO',
-         N'Este enemigo te quita vida en cada turno. Termina el combate lo antes posible.', 20, 50, 3)
+        ('MISION_01', N'EL PRIMER OBJETIVO', N'Derrota a un slime LÍQUIDO en la Pradera.', 'LIQUIDO',
+         N'Este slime reduce el daño de tus ataques. Golpea sin pausa antes de que te desgaste.', 20, 50, 1),
+        ('MISION_02', N'LA PRUEBA DE FUEGO', N'Derrota a un slime de FUEGO en las Ruinas.', 'FUEGO',
+         N'Este slime golpea más fuerte al contacto. Mantén la distancia y esquiva sus saltos.', 20, 50, 2),
+        ('MISION_03', N'EL ÚLTIMO VENENO', N'Derrota a un slime de VENENO en el Lago.', 'VENENO',
+         N'El contacto con este slime te drena vida extra. No te quedes cerca de él.', 20, 50, 3)
     ) AS v(Codigo, Nombre, Descripcion, TipoCodigo, Consejo, Poder, XP, Orden)
     INNER JOIN dbo.TiposEnemigo t ON t.Codigo = v.TipoCodigo;
 END;
+GO
+
+/* Bases creadas con la version por turnos: actualizar los textos al combate en tiempo real. */
+UPDATE dbo.Misiones SET Descripcion = N'Derrota a un slime LÍQUIDO en la Pradera.',
+    Consejo = N'Este slime reduce el daño de tus ataques. Golpea sin pausa antes de que te desgaste.' WHERE Codigo = 'MISION_01';
+UPDATE dbo.Misiones SET Descripcion = N'Derrota a un slime de FUEGO en las Ruinas.',
+    Consejo = N'Este slime golpea más fuerte al contacto. Mantén la distancia y esquiva sus saltos.' WHERE Codigo = 'MISION_02';
+UPDATE dbo.Misiones SET Descripcion = N'Derrota a un slime de VENENO en el Lago.',
+    Consejo = N'El contacto con este slime te drena vida extra. No te quedes cerca de él.' WHERE Codigo = 'MISION_03';
 GO
 
 IF NOT EXISTS (SELECT 1 FROM dbo.Items)
@@ -349,3 +382,13 @@ UNION ALL SELECT N'TiposEnemigo', COUNT(*) FROM dbo.TiposEnemigo
 UNION ALL SELECT N'Misiones', COUNT(*) FROM dbo.Misiones
 UNION ALL SELECT N'Items', COUNT(*) FROM dbo.Items;
 GO
+
+/* ------------------------------------------------------------------
+   OPCIONAL (NO se ejecuta por defecto): tablas del combate por turnos,
+   que el juego ya no usa. Descomenta solo si no necesitas el historial.
+
+   DROP TABLE IF EXISTS dbo.HistorialCombates;
+   DROP TABLE IF EXISTS dbo.EnemigosPartida;
+   DROP TABLE IF EXISTS dbo.ExploracionCeldas;
+   GO
+------------------------------------------------------------------ */

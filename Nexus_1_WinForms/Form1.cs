@@ -9,13 +9,13 @@ namespace WinForms
     public partial class Form1 : Form
     {
         readonly HashSet<Keys> teclasPulsadas = new HashSet<Keys>();
+        readonly DetectorDobleToque dobleToque = new DetectorDobleToque();
         readonly RepositorioNexus repositorio = new RepositorioNexus();
         readonly Juego juego;
         readonly EstiloVisual estilo;
         readonly VistaMenus vistaMenus;
         readonly VistaBase vistaBase;
         readonly VistaGenesis vistaGenesis;
-        readonly VistaCombate vistaCombate;
         VistaJuego vistaActiva;
         Pantalla pantalla = Pantalla.Titulo;
         Pantalla pantallaAnterior = Pantalla.Menu;
@@ -33,8 +33,12 @@ namespace WinForms
             vistaMenus = new VistaMenus(juego, estilo);
             vistaBase = new VistaBase(juego, estilo);
             vistaGenesis = new VistaGenesis(juego, estilo);
-            vistaCombate = new VistaCombate(juego, estilo);
-            Controls.AddRange(new Control[] { vistaMenus, vistaBase, vistaGenesis, vistaCombate });
+            Controls.AddRange(new Control[] { vistaMenus, vistaBase, vistaGenesis });
+
+            // Los clics del menu llegan como una tecla Enter simulada (antes SendKeys).
+            vistaMenus.TeclaSimulada += ProcesarTecla;
+
+            juego.Exploracion.AlDesbloquearFragmento += AlDesbloquearFragmento;
 
             BackColor = estilo.Tema[Rol.Fondo];
             CambiarPantalla(Pantalla.Titulo);
@@ -52,7 +56,23 @@ namespace WinForms
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             juego.Pausar();
+            repositorio.Detener();   // espera a que se vacie la cola de guardado en segundo plano
             base.OnFormClosing(e);
+        }
+
+        /// <summary>Al perder el foco se sueltan todas las teclas: evita personajes que siguen caminando solos.</summary>
+        void Form1_Deactivate(object sender, EventArgs e)
+        {
+            teclasPulsadas.Clear();
+            dobleToque.Reiniciar();
+        }
+
+        void AlDesbloquearFragmento(int idFragmento)
+        {
+            if (juego.Exploracion.AlertaIrisActiva)
+                juego.Avisar("⚠ ALERTA I.R.I.S. · NEXUS CORTADO · FRAGMENTO #" + idFragmento + " GUARDADO · [I]");
+            else
+                juego.Avisar("FRAGMENTO HISTÓRICO #" + idFragmento + " GUARDADO · [I] INVENTARIO");
         }
 
         void AlCambiarTema(object sender, EventArgs e)
@@ -71,6 +91,7 @@ namespace WinForms
         {
             pantalla = destino;
             teclasPulsadas.Clear();
+            dobleToque.Reiniciar();
             if (destino == Pantalla.Menu || destino == Pantalla.Base || destino == Pantalla.Genesis) juego.Guardar();
             VistaJuego nueva = VistaPara(destino);
             if (destino == Pantalla.Genesis)
@@ -93,8 +114,19 @@ namespace WinForms
             {
                 case Pantalla.Base: return vistaBase;
                 case Pantalla.Genesis: return vistaGenesis;
-                case Pantalla.Combate: return vistaCombate;
                 default: return vistaMenus;
+            }
+        }
+
+        bool GenesisJugable
+        {
+            get
+            {
+                return pantalla == Pantalla.Genesis
+                    && !juego.Exploracion.MapaAbierto
+                    && !juego.Exploracion.InventarioAbierto
+                    && juego.EscenaActual == null
+                    && juego.Dialogo == null;
             }
         }
 
@@ -102,11 +134,10 @@ namespace WinForms
         {
             juego.Avanzar();
 
-            if (pantalla == Pantalla.Combate)
-            {
-                juego.AvanzarCombate();
-            }
-            else if (pantalla == Pantalla.Genesis)
+            Pantalla? solicitada = juego.TomarCambioPantalla();
+            if (solicitada.HasValue) CambiarPantalla(solicitada.Value);
+
+            if (GenesisJugable)
             {
                 float mx = (teclasPulsadas.Contains(Keys.D) || teclasPulsadas.Contains(Keys.Right) ? 1 : 0)
                          - (teclasPulsadas.Contains(Keys.A) || teclasPulsadas.Contains(Keys.Left) ? 1 : 0);
@@ -118,10 +149,14 @@ namespace WinForms
                     mx,
                     my,
                     VistaGenesis.CampoLocal(ClientSize),
-                    juego.Cadete
+                    juego.Cadete,
+                    juego.Clase
                 );
 
-                if (juego.Cadete != null && juego.Cadete.Vida <= 0)
+                juego.ActualizarPrologo();
+
+                // Con vida 0 el motor reproduce la animacion de muerte y solo despues se muestra la pantalla final.
+                if (juego.Cadete != null && juego.Cadete.Vida <= 0 && juego.Exploracion.TicksMuerteCadete >= Balance.DuracionMuerteCadete)
                 {
                     juego.TerminarPorDerrota();
                     CambiarPantalla(Pantalla.Fin);
@@ -145,10 +180,34 @@ namespace WinForms
             teclasPulsadas.Remove(e.KeyCode);
         }
 
+        static Direccion2D? DireccionDeTecla(Keys k)
+        {
+            if (k == Keys.W || k == Keys.Up) return Direccion2D.Arriba;
+            if (k == Keys.S || k == Keys.Down) return Direccion2D.Abajo;
+            if (k == Keys.A || k == Keys.Left) return Direccion2D.Izquierda;
+            if (k == Keys.D || k == Keys.Right) return Direccion2D.Derecha;
+            return null;
+        }
+
         void Form1_KeyDown(object sender, KeyEventArgs e)
         {
-            teclasPulsadas.Add(e.KeyCode);
-            Keys k = e.KeyCode;
+            // Add devuelve false cuando es la repeticion automatica de una tecla mantenida:
+            // solo la pulsacion inicial cuenta para el doble toque.
+            bool pulsacionNueva = teclasPulsadas.Add(e.KeyCode);
+
+            if (pulsacionNueva && GenesisJugable)
+            {
+                Direccion2D? direccion = DireccionDeTecla(e.KeyCode);
+                if (direccion.HasValue && dobleToque.Registrar(direccion.Value, Environment.TickCount64))
+                    juego.Exploracion.EjecutarDash(juego.Clase, direccion.Value);
+            }
+
+            ProcesarTecla(e.KeyCode);
+        }
+
+        /// <summary>Logica de una pulsacion (real o simulada desde el menu con el raton).</summary>
+        void ProcesarTecla(Keys k)
+        {
             int n = NumeroTecla(k);
 
             if (k == Keys.C && pantalla != Pantalla.Registro)
@@ -161,6 +220,13 @@ namespace WinForms
             {
                 Idiomas.Siguiente();
                 juego.Avisar("IDIOMA / LANGUAGE: " + Idiomas.Actual.ToUpper());
+                Refrescar();
+                return;
+            }
+
+            if (juego.EscenaActual != null)
+            {
+                if (k == Keys.E || k == Keys.Enter || k == Keys.Space) juego.AvanzarEscena();
                 Refrescar();
                 return;
             }
@@ -229,10 +295,6 @@ namespace WinForms
 
                 case Pantalla.Genesis:
                     TeclaGenesis(k);
-                    break;
-
-                case Pantalla.Combate:
-                    TeclaCombate(k);
                     break;
 
                 case Pantalla.Terminal:
@@ -367,9 +429,11 @@ namespace WinForms
 
         void TeclaNexo(Keys k, int n)
         {
-            if (n == 1) CambiarPantalla(Pantalla.Base);
-            else if (n >= 2 && n <= 6) juego.Avisar("NEXUS: Realidad no disponible.");
-            else if (n == 7 || n == 0 || k == Keys.Escape) CambiarPantalla(Pantalla.Menu);
+            if (n == 7 || n == 0 || k == Keys.Escape) CambiarPantalla(Pantalla.Menu);
+            else if (n >= 1 && n < Juego.Reinos.Length)
+            {
+                if (juego.ViajarAReino(n - 1)) CambiarPantalla(Pantalla.Base);
+            }
         }
 
         void TeclaBase(Keys k)
@@ -394,7 +458,10 @@ namespace WinForms
                     CambiarPantalla(Pantalla.Capacidades);
                     break;
                 case Interaccion.Salida:
-                    juego.Confirmar("SALIDA", "¿Salir e iniciar la misión?", () => CambiarPantalla(Pantalla.Genesis));
+                    juego.Confirmar("SALIDA", "¿Salir e iniciar la misión?", () =>
+                    {
+                        if (juego.PuedeExplorarReinoActual()) CambiarPantalla(Pantalla.Genesis);
+                    });
                     break;
                 case Interaccion.Puerta:
                     juego.Confirmar("PUERTA BLOQUEADA", "¿Deseas interactuar?", () => juego.Avisar("Acceso restringido. Esta sección todavía no está disponible."));
@@ -404,35 +471,61 @@ namespace WinForms
 
         void TeclaGenesis(Keys k)
         {
-            if (k == Keys.Space) juego.Exploracion.Saltar();
-            else if (k == Keys.J) juego.Exploracion.Atacar(juego.Cadete);
-            else if (k == Keys.K) juego.Exploracion.Defender();
-            else if (k == Keys.E && juego.Exploracion.X < 180)
+            var exp = juego.Exploracion;
+
+            if (k == Keys.I)
+            {
+                exp.AlternarInventario();
+                return;
+            }
+
+            if (exp.InventarioAbierto)
+            {
+                if (k == Keys.Up || k == Keys.W) exp.MoverCursorInventario(-1);
+                else if (k == Keys.Down || k == Keys.S) exp.MoverCursorInventario(1);
+                else if (k == Keys.Enter && exp.CursorInventario == 0)
+                    juego.UsarBotiquin();
+                else if (k == Keys.Escape)
+                    exp.CerrarInventario();
+                return;
+            }
+
+            if (k == Keys.M)
+            {
+                exp.MapaAbierto = !exp.MapaAbierto;
+                return;
+            }
+
+            if (exp.MapaAbierto)
+            {
+                if (k == Keys.Left || k == Keys.A || k == Keys.Up || k == Keys.W)
+                    exp.MoverCursorMapa(-1);
+                else if (k == Keys.Right || k == Keys.D || k == Keys.Down || k == Keys.S)
+                    exp.MoverCursorMapa(1);
+                else if (k == Keys.Enter)
+                {
+                    if (exp.ViajarANodoSeleccionado())
+                    {
+                        juego.Avisar(Idiomas.T(exp.Nodos[exp.NodoActual].ClaveNombre));
+                        juego.AlEntrarNodo(exp.Nodos[exp.NodoActual]);
+                    }
+                    else
+                    {
+                        juego.Avisar(Idiomas.T("mapa.bloqueado"));
+                    }
+                }
+                else if (k == Keys.Escape)
+                    exp.MapaAbierto = false;
+                return;
+            }
+
+            if (k == Keys.Space) exp.Saltar();
+            else if (k == Keys.J) exp.Atacar(juego.Cadete, juego.Clase);
+            else if (k == Keys.K) exp.Defender();
+            else if (k == Keys.ShiftKey || k == Keys.H) exp.EjecutarDash(juego.Clase);
+            else if (k == Keys.E && exp.X < 180)
                 juego.Confirmar("BASE OPERATIVA", "¿Deseas entrar a la base?", () => CambiarPantalla(Pantalla.Base));
             else if (k == Keys.Escape) CambiarPantalla(Pantalla.Menu);
-        }
-
-        void TeclaCombate(Keys k)
-        {
-            switch (juego.Fase)
-            {
-                case FaseCombate.Jugador:
-                case FaseCombate.Enemigo:
-                    if (k == Keys.A) juego.PedirAtaque();
-                    else if (k == Keys.D) juego.PedirDefensa();
-                    else if (k == Keys.H && juego.PedirHuida()) CambiarPantalla(Pantalla.Genesis);
-                    break;
-                case FaseCombate.Victoria:
-                    if (k == Keys.Enter) CambiarPantalla(Pantalla.Genesis);
-                    break;
-                case FaseCombate.Derrota:
-                    if (k == Keys.Enter)
-                    {
-                        juego.TerminarPorDerrota();
-                        CambiarPantalla(Pantalla.Fin);
-                    }
-                    break;
-            }
         }
 
         void TeclaTerminal(Keys k, int n)
