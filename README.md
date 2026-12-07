@@ -19,7 +19,7 @@ La versión actual está identificada con el tag [`v2.0-actual`](https://github.
 - Windows para ejecutar Windows Forms.
 - SDK de .NET 10.
 - Visual Studio compatible con .NET 10 y Windows Forms, o la CLI de .NET.
-- SQL Server Express local (`..\\SQLEXPRESS`) para guardar y continuar partidas. Se puede indicar otra instancia con la variable de entorno `NEXUS_SQL_SERVER`.
+- SQL Server Express local (`.\SQLEXPRESS`) para guardar y continuar partidas. Se puede indicar otra instancia con la variable de entorno `NEXUS_SQL_SERVER`.
 
 ## Ejecutar Windows Forms
 
