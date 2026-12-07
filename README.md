@@ -2,15 +2,14 @@
 
 NEXUS es un videojuego de ciencia ficción, exploración y supervivencia. El jugador controla a un cadete que explora Génesis, administra recursos y enfrenta anomalías y enemigos vinculados con IRIS.
 
-## Estructura y versiones
+## Versiones disponibles
 
-La rama principal es `main`. Después de clonar el repositorio encontrarás en esa rama la solución C# completa y la documentación:
+La rama principal es `main`. Al clonar el repositorio, la solución C# completa y la documentación están disponibles juntas, sin necesidad de cambiar de rama:
 
 - `Nexus_1.slnx`: solución de Visual Studio con los proyectos de consola y Windows Forms.
 - `Nexus_1_WinForms/`: videojuego Windows Forms, con persistencia SQL Server.
-- `Nexus_1/`: proyecto histórico de consola.
+- `Nexus_1/`: proyecto de consola.
 - `docs/`: documentación de diseño, arquitectura, análisis y evidencias.
-- `DATABASE_ASSESSMENT.md`, `ENGINEERING_REVIEW.md` e `INFRASTRUCTURE_REQUEST.md`: evaluaciones técnicas y solicitud de infraestructura.
 
 La versión actual está identificada con el tag [`v2.0-actual`](https://github.com/KristoferLara/Nexus_1/tree/v2.0-actual). La versión experimental histórica de consola está respaldada en la rama [`archive/consola-v1`](https://github.com/KristoferLara/Nexus_1/tree/archive/consola-v1) y el tag [`v1.0-consola-experimental`](https://github.com/KristoferLara/Nexus_1/tree/v1.0-consola-experimental).
 
@@ -19,7 +18,7 @@ La versión actual está identificada con el tag [`v2.0-actual`](https://github.
 - Windows para ejecutar Windows Forms.
 - SDK de .NET 10.
 - Visual Studio compatible con .NET 10 y Windows Forms, o la CLI de .NET.
-- SQL Server Express local (`.\SQLEXPRESS`) para guardar y continuar partidas. Se puede indicar otra instancia con la variable de entorno `NEXUS_SQL_SERVER`.
+- SQL Server Express local (` .\\SQLEXPRESS`) para guardar y continuar partidas. Se puede indicar otra instancia con la variable de entorno `NEXUS_SQL_SERVER`.
 
 ## Ejecutar Windows Forms
 
@@ -39,11 +38,31 @@ Desde la raíz del repositorio:
 dotnet run --project "Nexus_1/Nexus_1.csproj"
 ```
 
-La rama `main` contiene ambos proyectos. La versión de consola experimental anterior se conserva en `archive/consola-v1` y en el tag `v1.0-consola-experimental`.
+Ambos proyectos están disponibles directamente en `main`. La versión de consola experimental anterior se conserva en `archive/consola-v1` y en el tag `v1.0-consola-experimental`.
 
 ## Funcionalidades
 
 La versión Windows Forms incluye selección de cuatro clases (FISICO, ARMAMENTO, MANA y HERRAMIENTAS), exploración de Génesis y la base, combate por turnos, misiones, recompensas, temas visuales y guardado/continuación de partidas con SQL Server. Consulta [DATABASE_ASSESSMENT.md](DATABASE_ASSESSMENT.md) para el alcance de CRUD y las verificaciones de persistencia pendientes.
+
+### Galería visual
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/assets/readme_github.gif" width="240"></td>
+    <td align="center"><img src="docs/assets/readme_github1.gif" width="240"></td>
+    <td align="center"><img src="docs/assets/readme_github2.gif" width="240"></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/assets/readme_github3.gif" width="240"></td>
+    <td align="center"><img src="docs/assets/readme_github4.gif" width="240"></td>
+    <td align="center"><img src="docs/assets/readme_github5.gif" width="240"></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/assets/readme_github6.gif" width="240"></td>
+    <td align="center"><img src="docs/assets/readme_github7.gif" width="240"></td>
+    <td align="center"><img src="docs/assets/readme_github8.gif" width="240"></td>
+  </tr>
+</table>
 
 ## Documentación
 
