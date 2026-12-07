@@ -80,15 +80,63 @@ namespace WinForms
             "Ahora necesitamos descubrir qué encontró IRIS y por qué fue cancelado."
         };
 
-        static readonly string[] FilasBase =
+        // Cada clase tiene su propia Base (distinto tamaño). (2,2) siempre debe ser suelo: es la posicion inicial.
+        static readonly string[] FilasBaseFisico =
         {
-            "||||||||||",
-            "|··C···T·|",
-            "|········|",
-            "|··E·····|",
-            "|····S··B|",
-            "||||||||||"
+            "||||||||||||",
+            "|··C·····T·|",
+            "|··········|",
+            "|··········|",
+            "|··········|",
+            "|···S···B··|",
+            "||||||||||||"
         };
+
+        static readonly string[] FilasBaseArmamento =
+        {
+            "|||||||||||||",
+            "|··C······T·|",
+            "|···········|",
+            "|···········|",
+            "|···········|",
+            "|····S···B··|",
+            "|||||||||||||"
+        };
+
+        static readonly string[] FilasBaseMana =
+        {
+            "||||||||||||||",
+            "|··C·······T·|",
+            "|············|",
+            "|············|",
+            "|············|",
+            "|············|",
+            "|····S····B··|",
+            "||||||||||||||"
+        };
+
+        static readonly string[] FilasBaseHerramientas =
+        {
+            "|||||||||||||||",
+            "|··C········T·|",
+            "|·············|",
+            "|·············|",
+            "|·············|",
+            "|·············|",
+            "|·····S····B··|",
+            "|||||||||||||||"
+        };
+
+        static string[] FilasBasePara(ClaseCadete clase)
+        {
+            switch (clase)
+            {
+                case ClaseCadete.Fisico: return FilasBaseFisico;
+                case ClaseCadete.Armamento: return FilasBaseArmamento;
+                case ClaseCadete.Mana: return FilasBaseMana;
+                default: return FilasBaseHerramientas;
+            }
+        }
 
         readonly List<Mision> misiones = new List<Mision>();
         readonly IPersistencia persistencia;
@@ -256,7 +304,7 @@ namespace WinForms
             misiones.Add(new Mision("EL ÚLTIMO VENENO", "Derrota a un slime de VENENO en el Lago.", EfectoEnemigo.Veneno,
                 "El contacto con este slime te drena vida extra. No te quedes cerca de él.", 20, 50));
 
-            MapaBase = ConvertirMapa(FilasBase);
+            MapaBase = ConvertirMapa(FilasBasePara(Clase));
             BFila = 2;
             BCol = 2;
             SeleccionMenu = 0;

@@ -7,16 +7,23 @@
 		<UseWindowsForms>true</UseWindowsForms>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<NoWarn>WFO1000</NoWarn>
+		<ApplicationIcon>logo.ico.ico</ApplicationIcon>
 	</PropertyGroup>
 
 	<ItemGroup>
 	  <Compile Remove="VistaCombate.cs" />
 	</ItemGroup>
 
+	<ItemGroup>
+	  <Content Include="logo.ico.ico" />
+	</ItemGroup>
+
 
 	<ItemGroup>
 		<PackageReference Include="Microsoft.Data.SqlClient" Version="6.1.1" />
-		<EmbeddedResource Include="NEXUS_DB.sql" LogicalName="NEXUS_DB.sql" />
+		<EmbeddedResource Include="NEXUS_DB.sql" LogicalName="NEXUS_DB.sql">
+		  <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+		</EmbeddedResource>
 	</ItemGroup>
 
 

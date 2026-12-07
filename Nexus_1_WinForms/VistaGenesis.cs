@@ -131,7 +131,7 @@ namespace WinForms
             "............"
         };
 
-        enum TipoDibujable : byte { Obstaculo, Slime, Proyectil, Cadete }
+        enum TipoDibujable : byte { Obstaculo, Slime, Proyectil, BolaSlime, Cadete }
 
         struct Dibujable
         {
@@ -256,6 +256,7 @@ namespace WinForms
 
             DibujarCampo(g, exp, tema);
             DibujarParticulasAmbiente(g, tema);
+            DibujarRayo(g, exp);
 
             if (sacudida != 0) g.ResetTransform();
 
@@ -324,6 +325,9 @@ namespace WinForms
             }
             // Indicadores de camino en los bordes izquierdo y derecho para caminar entre zonas
             DibujarSenalesSalida(g, exp);
+            // Capa de suelo: charcos elementales y onda expansiva de la picada (bajo los sprites)
+            DibujarCharcos(g, exp);
+            if (exp.TicksOndaPicada > 0) DibujarOndaPicada(g, exp);
             dibujables.Clear();
             for (int i = 0; i < exp.Obstaculos.Count; i++)
                 dibujables.Add(new Dibujable { Orden = exp.Obstaculos[i].Bottom, Tipo = TipoDibujable.Obstaculo, Indice = i });
@@ -333,6 +337,8 @@ namespace WinForms
             for (int i = 0; i < exp.Proyectiles.Count; i++)
                 if (exp.Proyectiles[i].Activo)
                     dibujables.Add(new Dibujable { Orden = exp.Proyectiles[i].Y, Tipo = TipoDibujable.Proyectil, Indice = i });
+            for (int i = 0; i < exp.BolasSlime.Count; i++)
+                dibujables.Add(new Dibujable { Orden = exp.BolasSlime[i].Y, Tipo = TipoDibujable.BolaSlime, Indice = i });
             dibujables.Add(new Dibujable { Orden = exp.Y, Tipo = TipoDibujable.Cadete, Indice = -1 });
             dibujables.Sort(PorOrden);
             for (int i = 0; i < dibujables.Count; i++)
@@ -347,10 +353,13 @@ namespace WinForms
                         break;
                     case TipoDibujable.Proyectil:
                         ProyectilMapa p = exp.Proyectiles[d.Indice];
-                        if (p.Tipo == ClaseCadete.Armamento) DibujarMediaLunaArmamento(g, p.X, p.Y, p);
+                        if (p.Tipo == ClaseCadete.Fisico) DibujarOndaFisicoMapa(g, p.X, p.Y, p);
+                        else if (p.Tipo == ClaseCadete.Armamento) DibujarMediaLunaArmamento(g, p.X, p.Y, p);
                         else if (p.Tipo == ClaseCadete.Herramientas) DibujarBolitaHerramientaMapa(g, p.X, p.Y, p);
+                        else if (p.Cargado) DibujarTrianguloMana(g, p.X, p.Y, p);
                         else DibujarRomboMana(g, p.X, p.Y, p);
                         break;
+                    case TipoDibujable.BolaSlime: DibujarBolaSlime(g, exp.BolasSlime[d.Indice]); break;
                     default: DibujarCadeteCampo(g, exp.X, exp.Y, exp); break;
                 }
             }
@@ -739,6 +748,7 @@ new PointF(x - 11, cy)
             DibujarSombra(g, x, y + 6, 36 * factorSombra, 14 * factorSombra);
             if (exp.EstelaDash.Count > 0)
                 DibujarEstelaDash(g, exp);
+            DibujarCargaCadete(g, x, y, exp);
             float drawY = y - 42 - exp.Z;
             int paso = exp.Caminando ? (exp.FrameCaminar % 2 == 0 ? 2 : -2) : 0;
             bool poseAccion = exp.TicksAtaque > 0 || exp.TicksDefensa > 0 || exp.TicksDash > 0;
@@ -945,7 +955,16 @@ new PointF(bx - 6, by - 11)
         {
             DibujarSombra(g, x, y + 6, 14, 6);
             float drawY = y - p.Z;
-            DibujarProyectilHerramienta(g, x - 4, drawY - 4, 8);
+            // p.Escala: 1 para el disparo normal, 2 para el cargado
+            int lado = Math.Max(8, (int)Math.Round(8 * p.Escala));
+            if (p.Cargado)
+            {
+                DibujarSombra(g, x, y + 6, 14 * p.Escala, 6 * p.Escala);
+                float pulso = 1f + 0.12f * (float)Math.Sin(juego.Tick * 0.6);
+                float halo = lado * 0.95f * pulso;
+                g.FillEllipse(estilo.Brocha(Color.FromArgb(70, 255, 235, 140)), x - halo, drawY - halo, halo * 2f, halo * 2f);
+            }
+            DibujarProyectilHerramienta(g, x - lado / 2f, drawY - lado / 2f, lado);
         }
         void DibujarMediaLunaArmamento(Graphics g, float x, float y, ProyectilMapa p)
         {
@@ -962,6 +981,287 @@ new PointF(bx - 6, by - 11)
                 g.DrawArc(penFilo, x - 18, drawY - 20, 36, 40, angulo + 5, 140);
             }
         }
+        // ------------------------------------------------------------------
+        //  COMBATE AVANZADO: charcos, bolas, rayo, onda de picada, carga y proyectiles cargados
+        // ------------------------------------------------------------------
+        static int Alfa(float valor)
+        {
+            return Math.Max(0, Math.Min(255, (int)valor));
+        }
+
+        void DibujarCharcos(Graphics g, MotorExploracion exp)
+        {
+            for (int i = 0; i < exp.Charcos.Count; i++)
+                DibujarCharco(g, exp.Charcos[i]);
+        }
+
+        void DibujarCharco(Graphics g, CharcoMapa c)
+        {
+            float r = c.Radio;
+            float h = r * 0.55f;
+            int t = juego.Tick;
+            int fase = (int)c.X;
+            float desv = Math.Min(1f, c.TicksVida / 60f); // se desvanece en el ultimo segundo
+            Color col = ColorEfecto(c.Efecto);
+            g.FillEllipse(estilo.Brocha(Color.FromArgb(Alfa(110 * desv), ControlPaint.Dark(col, 0.5f))), c.X - r - 3, c.Y - h - 2, r * 2f + 6f, h * 2f + 4f);
+            g.FillEllipse(estilo.Brocha(Color.FromArgb(Alfa(160 * desv), col)), c.X - r, c.Y - h, r * 2f, h * 2f);
+            g.FillEllipse(estilo.Brocha(Color.FromArgb(Alfa(95 * desv), ControlPaint.Light(col, 0.4f))), c.X - r * 0.55f, c.Y - h * 0.55f, r * 1.1f, h * 1.1f);
+            switch (c.Efecto)
+            {
+                case EfectoEnemigo.Fuego:
+                    {
+                        for (int i = 0; i < 3; i++)
+                        {
+                            int llama = ((t / 4) + i) % 3;
+                            float fx = c.X + (i - 1) * r * 0.5f;
+                            g.FillRectangle(estilo.Brocha(Color.FromArgb(Alfa(220 * desv), 255, 190, 60)), fx - 2f, c.Y - 6f - llama * 3f, 5f, 6f + llama * 2f);
+                        }
+                        break;
+                    }
+                case EfectoEnemigo.Veneno:
+                    {
+                        for (int i = 0; i < 3; i++)
+                        {
+                            float b = (t + i * 13 + fase) % 30;
+                            g.FillRectangle(estilo.Brocha(Color.FromArgb(Alfa(200 * (1f - b / 30f) * desv), ControlPaint.Light(col, 0.5f))),
+                                c.X + (i - 1) * r * 0.45f - 2f, c.Y - b * 0.5f, 4f, 4f);
+                        }
+                        break;
+                    }
+                case EfectoEnemigo.Vapor:
+                    {
+                        for (int i = 0; i < 3; i++)
+                        {
+                            float b = (t + i * 11 + fase) % 36;
+                            g.FillRectangle(estilo.Brocha(Color.FromArgb(Alfa(150 * (1f - b / 36f) * desv), 235, 240, 245)),
+                                c.X + (i - 1) * r * 0.4f - 3f, c.Y - b * 0.8f, 6f, 6f);
+                        }
+                        break;
+                    }
+                case EfectoEnemigo.Electricidad:
+                    {
+                        if ((t / 3) % 2 == 0)
+                        {
+                            PointF[] zig =
+                            {
+                                new PointF(c.X - r * 0.6f, c.Y),
+                                new PointF(c.X - r * 0.2f, c.Y - 5f),
+                                new PointF(c.X + r * 0.1f, c.Y + 3f),
+                                new PointF(c.X + r * 0.6f, c.Y - 3f)
+                            };
+                            using (var penRayo = new Pen(Color.FromArgb(Alfa(240 * desv), 255, 250, 150), 2f))
+                                g.DrawLines(penRayo, zig);
+                        }
+                        break;
+                    }
+                default:
+                    {
+                        float rp = ((t + fase) % 40) / 40f;
+                        using (var penOnda = new Pen(Color.FromArgb(Alfa(140 * (1f - rp) * desv), ControlPaint.Light(col, 0.5f)), 2f))
+                            g.DrawEllipse(penOnda, c.X - r * rp, c.Y - h * rp, r * 2f * rp, h * 2f * rp);
+                        break;
+                    }
+            }
+        }
+
+        void DibujarBolaSlime(Graphics g, BolaSlime b)
+        {
+            // Parpadea justo antes de desaparecer
+            if (b.TicksVida < 30 && (juego.Tick / 3) % 2 == 0) return;
+            DibujarSombra(g, b.X, b.Y + 6f, 14f, 6f);
+            float drawY = b.Y - b.Z;
+            Color col = ColorEfecto(b.Efecto);
+            float mod = (float)Math.Sqrt(b.VelX * b.VelX + b.VelY * b.VelY);
+            float ux = mod > 0.01f ? b.VelX / mod : 0f;
+            float uy = mod > 0.01f ? b.VelY / mod : 0f;
+            for (int i = 3; i >= 1; i--)
+            {
+                float lado = 10f - i * 2f;
+                g.FillRectangle(estilo.Brocha(Color.FromArgb(150 - i * 38, col)), b.X - ux * i * 7f - lado / 2f, drawY - uy * i * 7f - lado / 2f, lado, lado);
+            }
+            g.FillEllipse(estilo.Brocha(Color.FromArgb(60, col)), b.X - 13f, drawY - 13f, 26f, 26f);
+            g.FillRectangle(estilo.Brocha(col), b.X - 5f, drawY - 5f, 10f, 10f);
+            g.DrawRectangle(Pens.Black, b.X - 5f, drawY - 5f, 10f, 10f);
+            g.FillRectangle(estilo.Brocha(ControlPaint.Light(col, 0.55f)), b.X - 3f, drawY - 3f, 4f, 4f);
+        }
+
+        void DibujarRayo(Graphics g, MotorExploracion exp)
+        {
+            RayoMapa r = exp.Rayo;
+            if (r == null || r.TicksVida <= 0) return;
+            const float duracionRayo = 14f;
+            float t = Math.Max(0f, Math.Min(1f, r.TicksVida / duracionRayo));
+            float x0 = r.X0, y0 = r.Y0 - r.Z;
+            float x1 = r.X1, y1 = r.Y1 - r.Z;
+            float dx = x1 - x0, dy = y1 - y0;
+            float len = (float)Math.Sqrt(dx * dx + dy * dy);
+            int alfa = Alfa(255 * t);
+            float grosor = 8f + 28f * t;
+            using (var penExt = new Pen(Color.FromArgb(alfa / 2, 90, 170, 235), grosor))
+            using (var penMed = new Pen(Color.FromArgb(alfa, 150, 215, 255), grosor * 0.55f))
+            using (var penNuc = new Pen(Color.FromArgb(alfa, 255, 255, 255), Math.Max(2f, grosor * 0.22f)))
+            {
+                g.DrawLine(penExt, x0, y0, x1, y1);
+                g.DrawLine(penMed, x0, y0, x1, y1);
+                g.DrawLine(penNuc, x0, y0, x1, y1);
+            }
+            if (len > 1f)
+            {
+                float ux = dx / len, uy = dy / len;
+                float px = -uy, py = ux;
+                int segmentos = Math.Max(1, (int)(len / 22f));
+                var puntos = new PointF[segmentos + 1];
+                for (int i = 0; i <= segmentos; i++)
+                {
+                    float f = i / (float)segmentos;
+                    float desvio = (i == 0 || i == segmentos) ? 0f : (((i * 37 + juego.Tick * 17) % 11) - 5) * 1.6f * t;
+                    puntos[i] = new PointF(x0 + dx * f + px * desvio, y0 + dy * f + py * desvio);
+                }
+                using (var penChispa = new Pen(Color.FromArgb(alfa, 230, 245, 255), 2f))
+                    g.DrawLines(penChispa, puntos);
+            }
+            float flash = 6f + 14f * t;
+            Brush bFlash = estilo.Brocha(Color.FromArgb(alfa / 2, 255, 255, 255));
+            g.FillEllipse(bFlash, x0 - flash, y0 - flash, flash * 2f, flash * 2f);
+            g.FillEllipse(bFlash, x1 - flash, y1 - flash, flash * 2f, flash * 2f);
+        }
+
+        void DibujarOndaPicada(Graphics g, MotorExploracion exp)
+        {
+            const float duracionOnda = 18f;
+            float t = 1f - exp.TicksOndaPicada / duracionOnda;
+            t = Math.Max(0f, Math.Min(1f, t));
+            float suave = 1f - (1f - t) * (1f - t);
+            float radioMax = Balance.RadioPicada;
+            float r = Math.Max(4f, radioMax * suave);
+            float cx = exp.PuntoPicada.X;
+            float cy = exp.PuntoPicada.Y;
+            int alfa = Alfa(230 * (1f - t));
+            g.FillEllipse(estilo.Brocha(Color.FromArgb(alfa / 5, 255, 235, 170)), cx - r, cy - r, r * 2f, r * 2f);
+            using (var penExt = new Pen(Color.FromArgb(alfa / 2, 255, 140, 40), 14f))
+            using (var penNuc = new Pen(Color.FromArgb(alfa, 255, 245, 200), 4f))
+            {
+                g.DrawEllipse(penExt, cx - r, cy - r, r * 2f, r * 2f);
+                g.DrawEllipse(penNuc, cx - r, cy - r, r * 2f, r * 2f);
+            }
+            // Polvo y escombros que salen despedidos con la onda
+            Brush bPolvo = estilo.Brocha(Color.FromArgb(alfa, 220, 200, 160));
+            for (int i = 0; i < 12; i++)
+            {
+                double ang = i * Math.PI * 2.0 / 12.0;
+                float px = cx + (float)Math.Cos(ang) * r;
+                float py = cy + (float)Math.Sin(ang) * r - t * (8f + (i % 3) * 6f);
+                g.FillRectangle(bPolvo, px - 2f, py - 2f, 4f, 4f);
+            }
+        }
+
+        void DibujarCargaCadete(Graphics g, float x, float y, MotorExploracion exp)
+        {
+            if (!exp.CargaVisible) return;
+            int tick = juego.Tick;
+            bool lista = exp.CargaLista;
+            float prog = Math.Min(1f, exp.TicksCarga / (float)Balance.TicksCargaCompleta);
+            Color baseColor = ColorClase(juego.Clase);
+            Color color = lista ? Color.FromArgb(255, 235, 120) : baseColor;
+            float cy = y - 20f - exp.Z;
+            // Aura que crece con la carga y late cuando esta lista
+            float radio = 16f + 14f * prog + (lista ? (float)Math.Sin(tick * 0.5) * 3f : 0f);
+            g.FillEllipse(estilo.Brocha(Color.FromArgb(lista ? 70 : 40, color)), x - radio, cy - radio * 1.1f, radio * 2f, radio * 2.2f);
+            using (var penAura = new Pen(Color.FromArgb(lista ? 220 : 120, color), lista ? 4f : 3f))
+                g.DrawEllipse(penAura, x - radio, cy - radio * 1.1f, radio * 2f, radio * 2.2f);
+            // Particulas que convergen hacia el cadete
+            Brush bChispa = estilo.Brocha(Color.FromArgb(200, ControlPaint.Light(color, 0.4f)));
+            for (int i = 0; i < 6; i++)
+            {
+                double ang = tick * 0.18 + i * Math.PI / 3.0;
+                float d = radio + 14f - ((tick + i * 3) % 12) * 1.2f;
+                g.FillRectangle(bChispa, x + (float)Math.Cos(ang) * d - 1.5f, cy + (float)Math.Sin(ang) * d * 0.8f - 1.5f, 3f, 3f);
+            }
+            // Barra de progreso sobre la cabeza
+            const int bw = 46;
+            int bx = (int)(x - bw / 2f);
+            int by = (int)(y - 64f - exp.Z);
+            g.FillRectangle(Brushes.Black, bx - 2, by - 2, bw + 4, 10);
+            g.FillRectangle(estilo.Brocha(Color.FromArgb(60, 60, 70)), bx, by, bw, 6);
+            g.FillRectangle(estilo.Brocha(color), bx, by, (int)(bw * prog), 6);
+            if (lista)
+            {
+                Color borde = (tick / 3) % 2 == 0 ? Color.White : Color.FromArgb(255, 235, 120);
+                using (var penLista = new Pen(borde, 2f))
+                    g.DrawRectangle(penLista, bx - 2, by - 2, bw + 4, 10);
+            }
+        }
+
+        void DibujarOndaFisicoMapa(Graphics g, float x, float y, ProyectilMapa p)
+        {
+            float escala = p.Escala;
+            DibujarSombra(g, x, y + 6f, 30f * escala, 10f * escala);
+            float drawY = y - p.Z;
+            float mod = (float)Math.Sqrt(p.VelX * p.VelX + p.VelY * p.VelY);
+            float ux = mod > 0.01f ? p.VelX / mod : 1f;
+            float uy = mod > 0.01f ? p.VelY / mod : 0f;
+            float angulo = (float)(Math.Atan2(uy, ux) * 180.0 / Math.PI);
+            float radio = 14f * escala;
+            float cx = x - ux * radio * 0.55f;
+            float cy = drawY - uy * radio * 0.55f;
+            // Lineas de viento detras de la onda
+            using (var penEstela = new Pen(Color.FromArgb(120, 245, 115, 30), 3f))
+            {
+                for (int lado = -1; lado <= 1; lado++)
+                {
+                    float ox = -uy * radio * 0.6f * lado;
+                    float oy = ux * radio * 0.6f * lado;
+                    g.DrawLine(penEstela, x - ux * radio * 0.6f + ox, drawY - uy * radio * 0.6f + oy,
+                        x - ux * radio * 2.2f + ox, drawY - uy * radio * 2.2f + oy);
+                }
+            }
+            // Media luna de energia que cruza el mapa
+            using (var penExt = new Pen(Color.FromArgb(200, 230, 35, 20), 5f * escala))
+            using (var penMed = new Pen(Color.FromArgb(235, 245, 115, 30), 3f * escala))
+            using (var penNuc = new Pen(Color.FromArgb(255, 255, 235, 170), 1.2f * escala))
+            {
+                g.DrawArc(penExt, cx - radio, cy - radio, radio * 2f, radio * 2f, angulo - 55f, 110f);
+                g.DrawArc(penMed, cx - radio, cy - radio, radio * 2f, radio * 2f, angulo - 52f, 104f);
+                g.DrawArc(penNuc, cx - radio, cy - radio, radio * 2f, radio * 2f, angulo - 48f, 96f);
+            }
+        }
+
+        void DibujarTrianguloMana(Graphics g, float x, float y, ProyectilMapa p)
+        {
+            float escala = p.Escala;
+            DibujarSombra(g, x, y + 6f, 14f * escala, 6f * escala);
+            float drawY = y - p.Z;
+            float mod = (float)Math.Sqrt(p.VelX * p.VelX + p.VelY * p.VelY);
+            float ux = mod > 0.01f ? p.VelX / mod : 1f;
+            float uy = mod > 0.01f ? p.VelY / mod : 0f;
+            float px = -uy, py = ux;
+            float s = 9f * escala;
+            float pulso = 1f + 0.12f * (float)Math.Sin(juego.Tick * 0.5);
+            g.FillEllipse(estilo.Brocha(Color.FromArgb(55, 85, 225, 165)), x - s * 1.4f * pulso, drawY - s * 1.4f * pulso, s * 2.8f * pulso, s * 2.8f * pulso);
+            // Estela de particulas detras
+            for (int i = 1; i <= 3; i++)
+            {
+                float lado = 7f - i * 1.5f;
+                g.FillRectangle(estilo.Brocha(Color.FromArgb(150 - i * 35, 85, 225, 165)), x - ux * s * (0.9f + i * 0.7f) - lado / 2f, drawY - uy * s * (0.9f + i * 0.7f) - lado / 2f, lado, lado);
+            }
+            PointF[] tri =
+            {
+                new PointF(x + ux * s * 1.3f, drawY + uy * s * 1.3f),
+                new PointF(x - ux * s * 0.8f + px * s, drawY - uy * s * 0.8f + py * s),
+                new PointF(x - ux * s * 0.8f - px * s, drawY - uy * s * 0.8f - py * s)
+            };
+            g.FillPolygon(estilo.Brocha(Color.FromArgb(85, 225, 165)), tri);
+            using (var penBorde = new Pen(Color.Black, 3f))
+                g.DrawPolygon(penBorde, tri);
+            float gx = (tri[0].X + tri[1].X + tri[2].X) / 3f;
+            float gy = (tri[0].Y + tri[1].Y + tri[2].Y) / 3f;
+            PointF[] interior = new PointF[3];
+            for (int i = 0; i < 3; i++)
+                interior[i] = new PointF(gx + (tri[i].X - gx) * 0.5f, gy + (tri[i].Y - gy) * 0.5f);
+            g.FillPolygon(estilo.Brocha(Color.FromArgb(200, 255, 225)), interior);
+            g.FillRectangle(estilo.Brocha(Color.FromArgb(40, 140, 105)), gx - 2f, gy - 2f, 4f, 4f);
+        }
+
         void DibujarEscudoArmamento(Graphics g, float x, float y, bool impactado)
         {
             using (var penBorde = new Pen(Color.Black, 2))
@@ -1386,4 +1686,3 @@ new PointF(x - escala, drawY)
         }
     }
 }
-

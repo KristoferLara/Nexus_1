@@ -1,6 +1,6 @@
 /*
     NEXUS_1 - Base de datos SQL Server
-    Rama objetivo: nexus_ani
+    Rama objetivo: main
     Proyecto: Nexus_1_WinForms
     Ejecutar este archivo completo desde SQL Server Management Studio (SSMS).
 

@@ -57,26 +57,6 @@ namespace WinForms
             "................"
         };
 
-        static readonly string[] SpriteEquipamiento = new[]
-        {
-            "................",
-            "................",
-            "..BBBBBBBBBBBB..",
-            ".BMMMMMMMMMMMMB.",
-            ".BMLLLLLLLLLLMB.",
-            ".BMLLLLLLLLLLMB.",
-            ".BBBBBBCCBBBBBB.",
-            ".BMMMMBCCBMMMMB.",
-            ".BMLLLLLLLLLLMB.",
-            ".BMLLLLLLLLLLMB.",
-            ".BMLLLLLLLLLLMB.",
-            ".BMMMMMMMMMMMMB.",
-            "..BBBBBBBBBBBB..",
-            "................",
-            "................",
-            "................"
-        };
-
         static readonly string[] SpritePuerta = new[]
         {
             "..MMMMMMMMMMMM..",
@@ -147,7 +127,7 @@ namespace WinForms
             int oy = OrigenY;
 
             // Marco, muros con perspectiva, suelo decorado y objetos fijos
-            DibujarCapaEstatica(g, "base_fondo_v2", pintarFondo);
+            DibujarCapaEstatica(g, "base_fondo_v3|" + (int)juego.Clase, pintarFondo);
 
             // Terminal animada y halo de luz ambiental dinámico
             for (int f = 0; f < filas; f++)
@@ -175,7 +155,7 @@ namespace WinForms
             // Etiquetas flotantes [E] cuando el jugador se acerca a un objeto interactivo
             DibujarIndicadoresCercanos(g, mapa, filas, columnas, ox, oy);
 
-            Texto(g, "Cama · Terminal · Equipamiento · Salida · Bloqueada", estilo.Pequena, Rol.TextoSuave, ox, oy + filas * Celda + 20);
+            Texto(g, "Cama · Terminal · Salida · Bloqueada", estilo.Pequena, Rol.TextoSuave, ox, oy + filas * Celda + 20);
             Texto(g, "[W A S D] mover   [Esc] volver", estilo.Pequena, Rol.TextoSuave, ox, oy + filas * Celda + 44);
         }
 
@@ -188,7 +168,7 @@ namespace WinForms
                 for (int c = 0; c < columnas; c++)
                 {
                     char celda = mapa[f, c];
-                    if (celda != 'C' && celda != 'T' && celda != 'E' && celda != 'S') continue;
+                    if (celda != 'C' && celda != 'T' && celda != 'S') continue;
 
                     int dist = Math.Abs(juego.BFila - f) + Math.Abs(juego.BCol - c);
                     if (dist > 1) continue;
@@ -322,11 +302,6 @@ namespace WinForms
                 g.FillRectangle(estilo.Brocha(bordeAlfombra), x + 4, y + 8, t - 10, 2);
                 g.FillRectangle(estilo.Brocha(bordeAlfombra), x + 4, y + t - 8, t - 10, 2);
                 DibujarObjetoBase(g, "cama", SpriteCama, sx, sy, px, C(Rol.ObjetoMetal), C(Rol.ObjetoCama), C(Rol.ObjetoSabana), Color.Black);
-            }
-            else if (simbolo == 'E')
-            {
-                DibujarLuzAmbiental(g, x + t / 2, y + t / 2 + 4, 72, C(Rol.ObjetoOro), 22);
-                DibujarObjetoBase(g, "equipo", SpriteEquipamiento, sx, sy, px, C(Rol.ObjetoMaderaOscura), C(Rol.ObjetoMadera), C(Rol.ObjetoOro), C(Rol.ObjetoMetal));
             }
             else if (simbolo == 'S' || simbolo == 'B')
             {

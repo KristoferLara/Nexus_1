@@ -80,6 +80,8 @@ namespace WinForms
         public float OndaRadio { get; set; }
         public bool GolpeoYa { get; set; }
         public int TicksMuerte { get; set; }
+        public int CooldownBola { get; set; } = Random.Shared.Next(60, 140);
+        public int TicksLanzar { get; set; }
     }
 
     public enum FaseGuardian { Perseguir, Aviso, Embestida, Onda, Recuperar }
@@ -97,6 +99,41 @@ namespace WinForms
         public int TicksVida { get; set; } = 45;
         public int TicksCarga { get; set; } = 6;
         public bool Activo { get; set; } = true;
+        public bool Cargado { get; set; }
+        public bool Perforante { get; set; }
+        public float Escala { get; set; } = 1f;
+        public HashSet<SlimeMapa> Golpeados { get; } = new HashSet<SlimeMapa>();
+    }
+
+    public class BolaSlime
+    {
+        public float X { get; set; }
+        public float Y { get; set; }
+        public float Z { get; set; }
+        public float VelX { get; set; }
+        public float VelY { get; set; }
+        public EfectoEnemigo Efecto { get; set; }
+        public int Danio { get; set; }
+        public int TicksVida { get; set; } = 180;
+    }
+
+    public class CharcoMapa
+    {
+        public float X { get; set; }
+        public float Y { get; set; }
+        public float Radio { get; set; }
+        public EfectoEnemigo Efecto { get; set; }
+        public int TicksVida { get; set; }
+    }
+
+    public class RayoMapa
+    {
+        public float X0 { get; set; }
+        public float Y0 { get; set; }
+        public float X1 { get; set; }
+        public float Y1 { get; set; }
+        public float Z { get; set; }
+        public int TicksVida { get; set; }
     }
 
     public class NodoMapa
@@ -130,6 +167,18 @@ namespace WinForms
         const float VelSlimeIris = 3.2f;
         const int DuracionAlertaIris = 150;
         public const int TotalFragmentos = 4;
+        const int DanioCargadoHerramienta = 36;
+        const float VelocidadCarga = 3.2f;
+        const float VelocidadPicada = 16f;
+        const int VentanaArmadoPicada = 45;
+        const int DuracionOndaPicada = 18;
+        const int DuracionRayo = 14;
+        const int DuracionCharco = 420;
+        const int EnfriamientoCharco = 24;
+        const int TicksLanzamientoBola = 16;
+        const float FactorDanioBola = 0.6f;
+        const float DistanciaMinimaBola = 80f;
+        const float DistanciaMaximaBola = 240f;
 
         public float X { get; set; } = 220f;
         public float Y { get; set; } = 260f;
@@ -159,6 +208,18 @@ namespace WinForms
         public List<RectangleF> Obstaculos { get; } = new List<RectangleF>();
         public List<SlimeMapa> Slimes { get; } = new List<SlimeMapa>();
         public List<ProyectilMapa> Proyectiles { get; } = new List<ProyectilMapa>();
+        public List<BolaSlime> BolasSlime { get; } = new List<BolaSlime>();
+        public List<CharcoMapa> Charcos { get; } = new List<CharcoMapa>();
+        public RayoMapa Rayo { get; private set; }
+
+        public bool Cargando { get; private set; }
+        public int TicksCarga { get; private set; }
+        public bool CargaVisible { get { return Cargando && TicksCarga >= Balance.TicksCargaVisible; } }
+        public bool CargaLista { get { return Cargando && TicksCarga >= Balance.TicksCargaCompleta; } }
+
+        public bool EnPicada { get; private set; }
+        public int TicksOndaPicada { get; private set; }
+        public PointF PuntoPicada { get; private set; }
 
         public bool MapaAbierto { get; set; }
         public int NodoActual { get; private set; }
@@ -182,6 +243,10 @@ namespace WinForms
 
         readonly Dictionary<int, int> mascarasCompletadas = new Dictionary<int, int>();
         readonly HashSet<SlimeMapa> golpeadosEnDash = new HashSet<SlimeMapa>();
+        readonly DetectorDobleToque detectorPicada = new DetectorDobleToque();
+        ClaseCadete claseActual = ClaseCadete.Herramientas;
+        int ticksArmadoPicada;
+        int ticksCharco;
 
         public event Action<NodoMapa> NodoCompletado;
         public event Action<NodoMapa> AlCambiarNodo;
@@ -242,6 +307,7 @@ namespace WinForms
             MapaAbierto = false;
             CerrarInventario();
             TicksAlertaIris = 0;
+            LimpiarCombate();
             TicksHitstop = 0;
             TicksAturdido = 0;
             NodoActual = 0;
@@ -390,7 +456,7 @@ namespace WinForms
         /// 
         /// Devuelve los nodos vecinos accesibles hacia la derecha (true) o izquierda (false) en el mapa.
         /// 
-        public List <NodoMapa> ObtenerSalidas(bool haciaDerecha)
+        public List<NodoMapa> ObtenerSalidas(bool haciaDerecha)
         {
             var resultado = new List<NodoMapa>();
             if (NodoActual < 0 || NodoActual >= Nodos.Count) return resultado;
@@ -455,6 +521,7 @@ namespace WinForms
             TicksHitstop = 0;
             TicksDash = 0;
             CooldownDash = 0;
+            LimpiarCombate();
             EstelaDash.Clear();
             golpeadosEnDash.Clear();
             Proyectiles.Clear();
@@ -574,13 +641,15 @@ namespace WinForms
         }
         public void EjecutarDash(ClaseCadete clase, Direccion2D direccion)
         {
+            claseActual = clase;
             if (!clase.PuedeDash()) return;
-            if (TicksDash > 0 || CooldownDash > 0 || TicksAturdido > 0) return;
+            if (TicksDash > 0 || CooldownDash > 0 || TicksAturdido > 0 || EnPicada) return;
             PointF v = direccion.Vector();
             Direccion = direccion;
             DashDirX = v.X;
             DashDirY = v.Y;
             TicksDash = DuracionDash;
+            CancelarCarga();
             CooldownDash = EnfriamientoDash;
             TicksInvulnerable = Math.Max(TicksInvulnerable, InvulnerabilidadDash);
             EstelaDash.Clear();
@@ -589,6 +658,7 @@ namespace WinForms
         public void Atacar(Cadete cadete, ClaseCadete clase)
         {
             if (TicksAtaque > 0 || TicksAturdido > 0) return;
+            claseActual = clase;
             TicksAtaque = 10;
             if (clase.AtacaADistancia())
             {
@@ -614,7 +684,8 @@ namespace WinForms
         {
             bool mana = clase == ClaseCadete.Mana;
             PointF v = Direccion.Vector();
-            float velocidad = mana ? 9.5f : 11f;
+            bool herramienta = clase == ClaseCadete.Herramientas;
+            float velocidad = mana ? 9.5f : herramienta ? 9f : 11f;
             float offset = mana ? 34f : 36f;
             Proyectiles.Add(new ProyectilMapa
             {
@@ -624,15 +695,162 @@ namespace WinForms
                 Z = Z + (mana ? 20f : 18f),
                 VelX = v.X * velocidad,
                 VelY = v.Y * velocidad,
-                Danio = mana ? Balance.DanioProyectilMana : Balance.DanioProyectilArmamento,
+                Danio = mana ? Balance.DanioProyectilMana : herramienta ? Balance.DanioProyectilHerramienta : Balance.DanioProyectilArmamento,
                 TicksCarga = mana ? 6 : 2,
-                TicksVida = mana ? 45 : 24
+                TicksVida = mana ? 45 : herramienta ? 30 : 72
             });
+        }
+        public void IniciarCarga(ClaseCadete clase)
+        {
+            claseActual = clase;
+            if (Cargando || TicksAturdido > 0 || TicksDash > 0 || EnPicada) return;
+            Cargando = true;
+            TicksCarga = 0;
+        }
+        public bool SoltarCarga(Cadete cadete, ClaseCadete clase)
+        {
+            claseActual = clase;
+            if (!Cargando) return false;
+            bool lista = CargaLista;
+            CancelarCarga();
+            if (!lista || TicksAturdido > 0) return false;
+            TicksAtaque = 16;
+            if (clase == ClaseCadete.Armamento) LanzarRayo(cadete);
+            else DispararCargado(clase);
+            return true;
+        }
+        public void CancelarCarga()
+        {
+            Cargando = false;
+            TicksCarga = 0;
+        }
+        void ActualizarCarga()
+        {
+            if (TicksAturdido > 0 || TicksDash > 0 || EnPicada)
+            {
+                CancelarCarga();
+                return;
+            }
+            if (TicksCarga < Balance.TicksCargaCompleta) TicksCarga++;
+        }
+        void DispararCargado(ClaseCadete clase)
+        {
+            PointF v = Direccion.Vector();
+            var p = new ProyectilMapa
+            {
+                Tipo = clase,
+                Cargado = true,
+                TicksCarga = 0,
+                X = X + v.X * 40f,
+                Y = Y + v.Y * 40f,
+                Z = Z + 20f
+            };
+            float velocidad;
+            switch (clase)
+            {
+                case ClaseCadete.Fisico:
+                    velocidad = 14f;
+                    p.Danio = Balance.DanioCargadoFisico;
+                    p.Perforante = true;
+                    p.Escala = 2f;
+                    p.TicksVida = 300;
+                    break;
+                case ClaseCadete.Mana:
+                    velocidad = 8.5f;
+                    p.Danio = Balance.DanioCargadoMana;
+                    p.Escala = 2.4f;
+                    p.TicksVida = 70;
+                    break;
+                default:
+                    velocidad = 9.5f;
+                    p.Danio = DanioCargadoHerramienta;
+                    p.Escala = 2f;
+                    p.TicksVida = 55;
+                    break;
+            }
+            p.VelX = v.X * velocidad;
+            p.VelY = v.Y * velocidad;
+            Proyectiles.Add(p);
+        }
+        void LanzarRayo(Cadete cadete)
+        {
+            PointF v = Direccion.Vector();
+            float ox = X + v.X * 30f;
+            float oy = Y + v.Y * 30f;
+            float ex = ox;
+            float ey = oy;
+            while (limites.Contains((int)(ex + v.X * 8f), (int)(ey + v.Y * 8f)))
+            {
+                float nx = ex + v.X * 8f;
+                float ny = ey + v.Y * 8f;
+                var punto = new RectangleF(nx - 4f, ny - 4f, 8f, 8f);
+                if (Obstaculos.Any(o => o.IntersectsWith(punto))) break;
+                ex = nx;
+                ey = ny;
+            }
+            Rayo = new RayoMapa { X0 = ox, Y0 = oy, X1 = ex, Y1 = ey, Z = Z + 20f, TicksVida = DuracionRayo };
+            const float grosor = 38f;
+            var zona = new RectangleF(Math.Min(ox, ex) - grosor / 2f, Math.Min(oy, ey) - grosor / 2f,
+                Math.Abs(ex - ox) + grosor, Math.Abs(ey - oy) + grosor);
+            BolasSlime.RemoveAll(b => zona.Contains(b.X, b.Y));
+            foreach (var s in Slimes)
+            {
+                if (s.Derrotado || !zona.IntersectsWith(CajaSlime(s))) continue;
+                DanarSlime(s, Balance.DanioCargadoRayo, v.X * 30f, v.Y * 30f, Balance.HitstopDash + 2, cadete);
+            }
+        }
+        public void PulsarAbajo(long ahoraMs, ClaseCadete clase)
+        {
+            claseActual = clase;
+            if (!clase.PuedePicada() || !EnElAire || EnPicada) return;
+            if (detectorPicada.Registrar(Direccion2D.Abajo, ahoraMs)) ticksArmadoPicada = VentanaArmadoPicada;
+        }
+        public bool IntentarPicada(ClaseCadete clase)
+        {
+            claseActual = clase;
+            if (!clase.PuedePicada() || !EnElAire || EnPicada || TicksAturdido > 0 || ticksArmadoPicada <= 0) return false;
+            ticksArmadoPicada = 0;
+            CancelarCarga();
+            EnPicada = true;
+            VelZ = -VelocidadPicada;
+            TicksInvulnerable = Math.Max(TicksInvulnerable, 8);
+            return true;
+        }
+        void AterrizarPicada(Cadete cadete)
+        {
+            PuntoPicada = new PointF(X, Y);
+            TicksOndaPicada = DuracionOndaPicada;
+            TicksHitstop = Math.Max(TicksHitstop, 2);
+            float radio = Balance.RadioPicada;
+            foreach (var s in Slimes)
+            {
+                if (s.Derrotado) continue;
+                float dx = s.X - X;
+                float dy = s.Y - Y;
+                float dist = Math.Max(1f, (float)Math.Sqrt(dx * dx + dy * dy));
+                if (dist > radio + 20f) continue;
+                DanarSlime(s, Balance.DanioPicada, (dx / dist) * 30f, (dy / dist) * 30f, Balance.HitstopDash + 1, cadete);
+            }
+            BolasSlime.RemoveAll(b => (b.X - X) * (b.X - X) + (b.Y - Y) * (b.Y - Y) <= radio * radio);
+        }
+        void LimpiarCombate()
+        {
+            Proyectiles.Clear();
+            BolasSlime.Clear();
+            Charcos.Clear();
+            Rayo = null;
+            CancelarCarga();
+            EnPicada = false;
+            ticksArmadoPicada = 0;
+            TicksOndaPicada = 0;
+            ticksCharco = 0;
+            detectorPicada.Reiniciar();
         }
         public void Defender()
         {
             if (TicksDefensa > 0) return;
             TicksDefensa = 14;
+            CancelarCarga();
         }
         static RectangleF CajaSlime(SlimeMapa s)
         {
@@ -646,10 +864,11 @@ namespace WinForms
                 s.TicksGolpe = 6;
                 return false;
             }
-            int danio = Math.Max(1, (int)Math.Round(danioBase * s.Efecto.Propiedades().MultDanioRecibido));
+            int danio = Math.Max(1, (int)Math.Round(danioBase * s.Efecto.Propiedades().MultDanioRecibido * s.Efecto.MultInfligidoA(claseActual)));
             if (s.EsPreFinal && s.Fase == FaseGuardian.Recuperar) danio = (int)Math.Round(danio * 1.5);
             s.Vida = Math.Max(0, s.Vida - danio);
             s.TicksGolpe = 8;
+            s.TicksLanzar = 0;
             EmpujarSlime(s, empujeX, empujeY);
             TicksHitstop = Math.Max(TicksHitstop, hitstop);
             if (s.Derrotado)
@@ -672,6 +891,8 @@ namespace WinForms
                         }
                     }
                 }
+                if (!s.EsPreFinal && s.Efecto.DanioCharco() > 0)
+                    Charcos.Add(new CharcoMapa { X = s.X, Y = s.Y, Radio = s.EsJefe ? 46f : 30f, Efecto = s.Efecto, TicksVida = DuracionCharco });
                 SlimeDerrotado?.Invoke(s);
             }
             return true;
@@ -686,6 +907,7 @@ namespace WinForms
         // ------------------------------------------------------------------
         public void Actualizar(int tick, float moveX, float moveY, Rectangle limitesSala, Cadete cadete, ClaseCadete clase)
         {
+            claseActual = clase;
             if (limitesSala != limites) AjustarALimites(limitesSala);
             if (cadete != null && cadete.Vida <= 0)
             {
@@ -705,6 +927,10 @@ namespace WinForms
             if (TicksAturdido > 0) TicksAturdido--;
             if (CooldownDash > 0) CooldownDash--;
             if (TicksAlertaIris > 0) TicksAlertaIris--;
+            if (ticksArmadoPicada > 0) ticksArmadoPicada--;
+            if (TicksOndaPicada > 0) TicksOndaPicada--;
+            if (Rayo != null && --Rayo.TicksVida <= 0) Rayo = null;
+            if (Cargando) ActualizarCarga();
             if (TicksDash > 0)
             {
                 MoverDash(cadete);
@@ -714,9 +940,11 @@ namespace WinForms
                 if (EstelaDash.Count > 0) EstelaDash.Dequeue();
                 MoverCaminando(tick, moveX, moveY);
             }
-            AplicarSalto();
+            AplicarSalto(cadete);
             ActualizarSlimes(cadete);
             ActualizarProyectiles(cadete);
+            ActualizarBolasSlime(cadete);
+            ActualizarCharcos(cadete);
             VerificarNodoCompletado();
         }
         void MoverDash(Cadete cadete)
@@ -771,7 +999,7 @@ namespace WinForms
             if (PuedeMoverseA(X, ny)) Y = ny;
             if (tick % 6 == 0) FrameCaminar = (FrameCaminar + 1) % 4;
         }
-        void AplicarSalto()
+        void AplicarSalto(Cadete cadete)
         {
             if (!EnElAire) return;
             Z += VelZ;
@@ -780,6 +1008,11 @@ namespace WinForms
             {
                 Z = 0f;
                 VelZ = 0f;
+                if (EnPicada)
+                {
+                    EnPicada = false;
+                    AterrizarPicada(cadete);
+                }
             }
         }
         bool PuedeMoverseA(float nx, float ny)
@@ -811,13 +1044,14 @@ namespace WinForms
                 p.X += p.VelX;
                 p.Y += p.VelY;
                 p.TicksVida--;
-                if (p.TicksVida <= 0 || !limites.Contains((int)p.X, (int)p.Y))
+                if ((!p.Perforante && p.TicksVida <= 0) || !limites.Contains((int)p.X, (int)p.Y))
                 {
                     p.Activo = false;
                     continue;
                 }
-                var hitProyectil = new RectangleF(p.X - 14, p.Y - 14, 28, 28);
-                if (Obstaculos.Any(obs => hitProyectil.IntersectsWith(obs)))
+                float lado = 28f * p.Escala;
+                var hitProyectil = new RectangleF(p.X - lado / 2f, p.Y - lado / 2f, lado, lado);
+                if (!p.Perforante && Obstaculos.Any(obs => hitProyectil.IntersectsWith(obs)))
                 {
                     p.Activo = false;
                     continue;
@@ -825,6 +1059,12 @@ namespace WinForms
                 foreach (var s in Slimes)
                 {
                     if (s.Derrotado || !hitProyectil.IntersectsWith(CajaSlime(s))) continue;
+                    if (p.Perforante)
+                    {
+                        if (p.Golpeados.Add(s))
+                            DanarSlime(s, p.Danio, p.VelX * 1.4f, p.VelY * 1.4f, Balance.HitstopGolpe, cadete);
+                        continue;
+                    }
                     DanarSlime(s, p.Danio, p.VelX * 1.4f, p.VelY * 1.4f, Balance.HitstopGolpe, cadete);
                     p.Activo = false;
                     break;
@@ -857,11 +1097,12 @@ namespace WinForms
                 float dx = X - s.X;
                 float dy = Y - s.Y;
                 float dist = (float)Math.Sqrt(dx * dx + dy * dy);
+                ActualizarLanzamientoBola(s, dx, dy, dist);
                 if (dist < 240f)
                 {
                     if (dist > 36f)
                     {
-                        float vel = (s.EsIris ? VelSlimeIris : s.EsJefe ? VelSlimeJefe : VelSlimeNormal) * efecto.MultVelocidad;
+                        float vel = (s.EsIris ? VelSlimeIris : s.EsJefe ? VelSlimeJefe : VelSlimeNormal) * efecto.MultVelocidad * (s.TicksLanzar > 0 ? 0f : 1f);
                         float nx = s.X + (dx / dist) * vel;
                         float ny = s.Y + (dy / dist) * vel;
                         if (PuedeMoverseA(nx, s.Y)) s.X = nx;
@@ -885,6 +1126,7 @@ namespace WinForms
                                 : s.EsJefe ? Balance.DanioContactoJefe
                                 : Balance.DanioContactoSlime;
                                 int danio = (int)Math.Round(baseContacto * efecto.MultDanioContacto) + efecto.DanioExtraContacto;
+                                danio = Math.Max(1, (int)Math.Round(danio * s.Efecto.MultRecibidoPor(claseActual)));
                                 cadete.RecibirDanio(danio);
                                 TicksInvulnerable = 30;
                                 if (efecto.TicksAturdir > 0) TicksAturdido = efecto.TicksAturdir;
@@ -914,6 +1156,120 @@ namespace WinForms
                 }
             }
         }
+        static bool DisparaBolas(EfectoEnemigo efecto)
+        {
+            return efecto != EfectoEnemigo.Ninguno && efecto != EfectoEnemigo.Roca;
+        }
+
+        static float VelocidadBola(EfectoEnemigo efecto)
+        {
+            switch (efecto)
+            {
+                case EfectoEnemigo.Electricidad: return 6.2f;
+                case EfectoEnemigo.Fuego: return 4.8f;
+                case EfectoEnemigo.Vapor: return 4.2f;
+                default: return 3.6f;
+            }
+        }
+
+        void ActualizarLanzamientoBola(SlimeMapa s, float dx, float dy, float dist)
+        {
+            if (!DisparaBolas(s.Efecto) || s.EsIris || dist >= DistanciaMaximaBola)
+            {
+                s.TicksLanzar = 0;
+                return;
+            }
+            if (s.TicksLanzar > 0)
+            {
+                s.TicksLanzar--;
+                if (s.TicksLanzar == 0)
+                {
+                    LanzarBola(s, dx, dy, dist);
+                    s.CooldownBola = Random.Shared.Next(110, 190);
+                }
+                return;
+            }
+            if (s.CooldownBola > 0)
+            {
+                s.CooldownBola--;
+                return;
+            }
+            if (dist > DistanciaMinimaBola) s.TicksLanzar = TicksLanzamientoBola;
+        }
+
+        void LanzarBola(SlimeMapa s, float dx, float dy, float dist)
+        {
+            float d = Math.Max(1f, dist);
+            float vel = VelocidadBola(s.Efecto);
+            PropiedadesEfecto efecto = s.Efecto.Propiedades();
+            int danio = Math.Max(1, (int)Math.Round(Balance.DanioContactoSlime * FactorDanioBola * efecto.MultDanioContacto));
+            BolasSlime.Add(new BolaSlime
+            {
+                X = s.X,
+                Y = s.Y,
+                Z = s.Z + 12f,
+                VelX = dx / d * vel,
+                VelY = dy / d * vel,
+                Efecto = s.Efecto,
+                Danio = danio
+            });
+        }
+
+        void DanarCadetePorEfecto(Cadete cadete, float danioBase, EfectoEnemigo efecto)
+        {
+            int danio = Math.Max(1, (int)Math.Round(danioBase * efecto.MultRecibidoPor(claseActual)));
+            cadete.RecibirDanio(danio);
+        }
+
+        void ActualizarBolasSlime(Cadete cadete)
+        {
+            for (int i = BolasSlime.Count - 1; i >= 0; i--)
+            {
+                var b = BolasSlime[i];
+                b.X += b.VelX;
+                b.Y += b.VelY;
+                b.TicksVida--;
+                var caja = new RectangleF(b.X - 8f, b.Y - 8f, 16f, 16f);
+                if (b.TicksVida <= 0 || !limites.Contains((int)b.X, (int)b.Y) || Obstaculos.Any(o => o.IntersectsWith(caja)))
+                {
+                    BolasSlime.RemoveAt(i);
+                    continue;
+                }
+                float dx = b.X - X;
+                float dy = b.Y - Y;
+                bool alcanza = dx * dx + dy * dy <= 24f * 24f && Z < 18f && TicksInvulnerable == 0;
+                if (!alcanza) continue;
+                BolasSlime.RemoveAt(i);
+                if (TicksDefensa > 0 || cadete == null) continue;
+                DanarCadetePorEfecto(cadete, b.Danio, b.Efecto);
+                TicksInvulnerable = 30;
+                TicksHitstop = Math.Max(TicksHitstop, 2);
+                int aturdir = b.Efecto.Propiedades().TicksAturdir;
+                if (aturdir > 0) TicksAturdido = aturdir;
+            }
+        }
+
+        void ActualizarCharcos(Cadete cadete)
+        {
+            if (ticksCharco > 0) ticksCharco--;
+            for (int i = Charcos.Count - 1; i >= 0; i--)
+            {
+                var c = Charcos[i];
+                c.TicksVida--;
+                if (c.TicksVida <= 0)
+                {
+                    Charcos.RemoveAt(i);
+                    continue;
+                }
+                if (cadete == null || ticksCharco > 0 || Z > 0f || TicksInvulnerable > 0) continue;
+                float dx = X - c.X;
+                float dy = Y - c.Y;
+                if (dx * dx + dy * dy > c.Radio * c.Radio) continue;
+                DanarCadetePorEfecto(cadete, c.Efecto.DanioCharco(), c.Efecto);
+                ticksCharco = EnfriamientoCharco;
+            }
+        }
+
         const float VelGuardian = 1.5f;
         const float VelEmbestida = 10f;
         const int TicksMaxEmbestida = 26;

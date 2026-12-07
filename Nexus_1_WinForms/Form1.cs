@@ -19,6 +19,7 @@ namespace WinForms
         VistaJuego vistaActiva;
         Pantalla pantalla = Pantalla.Titulo;
         Pantalla pantallaAnterior = Pantalla.Menu;
+        bool ataquePulsado;
 
         public Form1()
         {
@@ -63,6 +64,8 @@ namespace WinForms
         /// <summary>Al perder el foco se sueltan todas las teclas: evita personajes que siguen caminando solos.</summary>
         void Form1_Deactivate(object sender, EventArgs e)
         {
+            ataquePulsado = false;
+            juego.Exploracion.CancelarCarga();
             teclasPulsadas.Clear();
             dobleToque.Reiniciar();
         }
@@ -92,6 +95,7 @@ namespace WinForms
             pantalla = destino;
             teclasPulsadas.Clear();
             dobleToque.Reiniciar();
+            ataquePulsado = false;
             if (destino == Pantalla.Menu || destino == Pantalla.Base || destino == Pantalla.Genesis) juego.Guardar();
             VistaJuego nueva = VistaPara(destino);
             if (destino == Pantalla.Genesis)
@@ -178,6 +182,28 @@ namespace WinForms
         void Form1_KeyUp(object sender, KeyEventArgs e)
         {
             teclasPulsadas.Remove(e.KeyCode);
+            if (e.KeyCode == Keys.J && ataquePulsado)
+            {
+                ataquePulsado = false;
+                if (GenesisJugable) SoltarAtaque();
+                else juego.Exploracion.CancelarCarga();
+            }
+        }
+
+        void SoltarAtaque()
+        {
+            var exp = juego.Exploracion;
+            if (!exp.SoltarCarga(juego.Cadete, juego.Clase))
+                exp.Atacar(juego.Cadete, juego.Clase);
+        }
+
+        bool IntentarPicadaAerea(Direccion2D direccion)
+        {
+            var exp = juego.Exploracion;
+            if (direccion != Direccion2D.Abajo || !exp.EnElAire || !juego.Clase.PuedePicada()) return false;
+            exp.PulsarAbajo(Environment.TickCount64, juego.Clase);
+            exp.IntentarPicada(juego.Clase);
+            return true;
         }
 
         static Direccion2D? DireccionDeTecla(Keys k)
@@ -198,8 +224,14 @@ namespace WinForms
             if (pulsacionNueva && GenesisJugable)
             {
                 Direccion2D? direccion = DireccionDeTecla(e.KeyCode);
-                if (direccion.HasValue && dobleToque.Registrar(direccion.Value, Environment.TickCount64))
+                if (direccion.HasValue && !IntentarPicadaAerea(direccion.Value) && dobleToque.Registrar(direccion.Value, Environment.TickCount64))
                     juego.Exploracion.EjecutarDash(juego.Clase, direccion.Value);
+            }
+
+            if (pulsacionNueva && e.KeyCode == Keys.J && GenesisJugable)
+            {
+                ataquePulsado = true;
+                juego.Exploracion.IniciarCarga(juego.Clase);
             }
 
             ProcesarTecla(e.KeyCode);
@@ -453,10 +485,6 @@ namespace WinForms
                 case Interaccion.Terminal:
                     juego.Confirmar("TERMINAL NEXUS", "¿Deseas acceder al terminal?", () => CambiarPantalla(Pantalla.Terminal));
                     break;
-                case Interaccion.Equipamiento:
-                    pantallaAnterior = Pantalla.Base;
-                    CambiarPantalla(Pantalla.Capacidades);
-                    break;
                 case Interaccion.Salida:
                     juego.Confirmar("SALIDA", "¿Salir e iniciar la misión?", () =>
                     {
@@ -520,7 +548,6 @@ namespace WinForms
             }
 
             if (k == Keys.Space) exp.Saltar();
-            else if (k == Keys.J) exp.Atacar(juego.Cadete, juego.Clase);
             else if (k == Keys.K) exp.Defender();
             else if (k == Keys.ShiftKey || k == Keys.H) exp.EjecutarDash(juego.Clase);
             else if (k == Keys.E && exp.X < 180)

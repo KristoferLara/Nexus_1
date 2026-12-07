@@ -48,10 +48,16 @@ namespace WinForms
             return clase == ClaseCadete.Fisico;
         }
 
-        /// <summary>Solo Armamento y Mana atacan exclusivamente a distancia.</summary>
+        /// <summary>Fisico y Mana pueden hacer la picada aerea (saltar + S + J): ataque de area hacia abajo.</summary>
+        public static bool PuedePicada(this ClaseCadete clase)
+        {
+            return clase == ClaseCadete.Fisico || clase == ClaseCadete.Mana;
+        }
+
+        /// <summary>Armamento, Mana y Herramientas atacan a distancia (Fisico es cuerpo a cuerpo).</summary>
         public static bool AtacaADistancia(this ClaseCadete clase)
         {
-            return clase == ClaseCadete.Armamento || clase == ClaseCadete.Mana;
+            return clase == ClaseCadete.Armamento || clase == ClaseCadete.Mana || clase == ClaseCadete.Herramientas;
         }
 
         internal static string Normalizar(string texto)
@@ -128,6 +134,78 @@ namespace WinForms
         {
             return efecto.ToString().ToUpperInvariant();
         }
+
+        // ---- Proyectiles y charcos de los slimes, por elemento ----
+        public static int DanioBola(this EfectoEnemigo e)
+        {
+            switch (e)
+            {
+                case EfectoEnemigo.Liquido: return 5;
+                case EfectoEnemigo.Fuego: return 8;
+                case EfectoEnemigo.Veneno: return 5;
+                case EfectoEnemigo.Electricidad: return 6;
+                case EfectoEnemigo.Roca: return 9;
+                case EfectoEnemigo.Vapor: return 4;
+                default: return 6;
+            }
+        }
+
+        public static float VelBola(this EfectoEnemigo e)
+        {
+            switch (e)
+            {
+                case EfectoEnemigo.Liquido: return 4.5f;
+                case EfectoEnemigo.Fuego: return 5.5f;
+                case EfectoEnemigo.Veneno: return 4.0f;
+                case EfectoEnemigo.Electricidad: return 8.0f;
+                case EfectoEnemigo.Roca: return 3.5f;
+                case EfectoEnemigo.Vapor: return 6.5f;
+                default: return 5.0f;
+            }
+        }
+
+        /// <summary>Dano que hace el charco cada vez que golpea (cada ~24 ticks mientras pisas).</summary>
+        public static int DanioCharco(this EfectoEnemigo e)
+        {
+            switch (e)
+            {
+                case EfectoEnemigo.Liquido: return 2;
+                case EfectoEnemigo.Fuego: return 4;
+                case EfectoEnemigo.Veneno: return 3;
+                case EfectoEnemigo.Electricidad: return 3;
+                case EfectoEnemigo.Roca: return 3;
+                case EfectoEnemigo.Vapor: return 2;
+                default: return 0;
+            }
+        }
+
+        // Orden de columnas: Liquido, Fuego, Veneno, Electricidad, Roca, Vapor. Filas: Fisico, Armamento, Mana, Herramientas.
+        // Dano que el CADETE RECIBE de cada elemento segun su clase (se suma a las propiedades base del elemento).
+        static readonly float[][] RecibidoPorClase =
+        {
+            new[] { 1.00f, 1.20f, 0.90f, 1.00f, 0.80f, 1.10f },   // Fisico: aguanta roca, sufre quemaduras
+            new[] { 0.90f, 1.00f, 1.00f, 1.30f, 0.90f, 1.10f },   // Armamento: metal conduce la electricidad
+            new[] { 0.85f, 1.15f, 0.80f, 1.00f, 1.20f, 0.90f },   // Mana: resiste veneno y agua, debil a roca
+            new[] { 1.30f, 1.10f, 1.20f, 1.40f, 1.00f, 1.20f }    // Herramientas: la tecnologia sufre con agua y electricidad
+        };
+
+        // Dano que el CADETE INFLIGE a cada elemento segun su clase (se multiplica con la resistencia propia del slime).
+        static readonly float[][] InfligidoPorClase =
+        {
+            new[] { 1.00f, 0.90f, 1.10f, 1.00f, 0.85f, 1.20f },
+            new[] { 1.10f, 1.00f, 1.00f, 1.15f, 1.00f, 0.90f },
+            new[] { 1.30f, 1.00f, 1.20f, 1.00f, 1.10f, 1.00f },
+            new[] { 1.00f, 1.00f, 1.00f, 0.80f, 1.20f, 1.10f }
+        };
+
+        static float Mult(float[][] tabla, EfectoEnemigo e, ClaseCadete clase)
+        {
+            int i = (int)e - 1;
+            return i < 0 ? 1f : tabla[(int)clase][i];
+        }
+
+        public static float MultRecibidoPor(this EfectoEnemigo e, ClaseCadete clase) { return Mult(RecibidoPorClase, e, clase); }
+        public static float MultInfligidoA(this EfectoEnemigo e, ClaseCadete clase) { return Mult(InfligidoPorClase, e, clase); }
 
         public static EfectoEnemigo ParseEfecto(string texto)
         {
@@ -238,6 +316,16 @@ namespace WinForms
         public const int DanioProyectilMana = 15;
         public const int DanioProyectilArmamento = 16;
         public const int DanioDash = 18;              // golpe del dash (Fisico)
+
+        public const int DanioProyectilHerramienta = 11;
+        public const int TicksCargaCompleta = 38;     // ticks manteniendo J para el ataque cargado (~1.2 s)
+        public const int TicksCargaVisible = 8;       // desde aqui se ve el aura de carga
+        public const int DanioCargadoFisico = 42;
+        public const int DanioCargadoMana = 40;
+        public const int DanioCargadoArmamento = 42;
+        public const int DanioCargadoRayo = 55;
+        public const int DanioPicada = 32;            // ataque de area en picada (Fisico y Mana)
+        public const float RadioPicada = 100f;
 
         public const int VidaSlimeBase = 25;          // + peligro del nodo * VidaSlimePorPeligro
         public const int VidaSlimePorPeligro = 10;
