@@ -1,54 +1,61 @@
 # NEXUS
 
-NEXUS es un prototipo narrativo de ciencia ficción, exploración y supervivencia. El jugador interpreta a un cadete que se conecta con la realidad Génesis, administra sus recursos y responde a anomalías vinculadas con IRIS.
+NEXUS es un videojuego de ciencia ficción, exploración y supervivencia. El jugador controla a un cadete que explora Génesis, administra recursos y enfrenta anomalías y enemigos vinculados con IRIS.
 
-## Código fuente y estado del repositorio
+## Estructura y versiones
 
-La solución funcional de consola está actualmente en la rama **`feature/mi-codigo-csharp`**. La rama predeterminada `main` contiene esta documentación y las evidencias, pero todavía no incluye la solución C#; por eso, el comando de ejecución requiere cambiar a la rama de código:
+La rama principal es `main`. Después de clonar el repositorio encontrarás en esa rama la solución C# completa y la documentación:
 
-```bash
-git switch feature/mi-codigo-csharp
-```
+- `Nexus_1.slnx`: solución de Visual Studio con los proyectos de consola y Windows Forms.
+- `Nexus_1_WinForms/`: videojuego Windows Forms, con persistencia SQL Server.
+- `Nexus_1/`: proyecto histórico de consola.
+- `docs/`: documentación de diseño, arquitectura, análisis y evidencias.
+- `DATABASE_ASSESSMENT.md`, `ENGINEERING_REVIEW.md` e `INFRASTRUCTURE_REQUEST.md`: evaluaciones técnicas y solicitud de infraestructura.
 
-La solución es `Nexus_1.slnx`; el proyecto se encuentra en `Nexus_1/Nexus_1.csproj` y su archivo de entrada se llama literalmente `Nexus_1/Program .cs` (con un espacio antes de `.cs`).
+La versión actual está identificada con el tag [`v2.0-actual`](https://github.com/KristoferLara/Nexus_1/tree/v2.0-actual). La versión experimental histórica de consola está respaldada en la rama [`archive/consola-v1`](https://github.com/KristoferLara/Nexus_1/tree/archive/consola-v1) y el tag [`v1.0-consola-experimental`](https://github.com/KristoferLara/Nexus_1/tree/v1.0-consola-experimental).
 
-## Funcionalidades implementadas
+## Requisitos
 
-En la rama de código, el prototipo incluye registro de cadete, selección de una de cuatro clases (FISICO, ARMAMENTO, MANA y HERRAMIENTAS), consulta de estado, exploración de Génesis, movimiento y detección de anomalías, recursos, dron y pulso PEM, y eventos de riesgo asociados a IRIS. La experiencia implementada es de consola.
+- Windows para ejecutar Windows Forms.
+- SDK de .NET 10.
+- Visual Studio compatible con .NET 10 y Windows Forms, o la CLI de .NET.
+- SQL Server Express local (`.\SQLEXPRESS`) para guardar y continuar partidas. Se puede indicar otra instancia con la variable de entorno `NEXUS_SQL_SERVER`.
 
-El progreso se mantiene en memoria durante la sesión. Guardado/carga, SQL Server y la arquitectura por capas aparecen en la documentación como propuestas y aún no están implementados.
+## Ejecutar Windows Forms
 
-## Tecnologías
-
-- C# y .NET 10 (`net10.0`)
-- Aplicación de consola
-- Paquetes declarados en el proyecto: LibVLCSharp, System.Drawing.Common y VideoLAN.LibVLC.Windows
-
-Se requiere el SDK de .NET 10 instalado.
-
-## Ejecución
-
-Desde la raíz del repositorio, después de cambiar a la rama funcional:
+Desde la raíz del repositorio clonado en `main`:
 
 ```bash
-dotnet run --project "./Nexus_1/Nexus_1.csproj"
+dotnet run --project Nexus_1_WinForms/Nexus_1_WinForms.csproj
 ```
 
-En PowerShell también puedes ejecutar:
+También puedes abrir `Nexus_1.slnx` en Visual Studio y seleccionar `Nexus_1_WinForms` como proyecto de inicio. Al iniciar, la aplicación comprueba la disponibilidad de SQL Server e inicializa el esquema si hace falta. Si la base de datos no está disponible, se puede jugar, pero el progreso no se guardará.
 
-```powershell
-dotnet run --project ".\Nexus_1\Nexus_1.csproj"
+## Ejecutar la versión actual de consola
+
+Desde la raíz del repositorio:
+
+```bash
+dotnet run --project "Nexus_1/Nexus_1.csproj"
 ```
+
+La rama `main` contiene ambos proyectos. La versión de consola experimental anterior se conserva en `archive/consola-v1` y en el tag `v1.0-consola-experimental`.
+
+## Funcionalidades
+
+La versión Windows Forms incluye selección de cuatro clases (FISICO, ARMAMENTO, MANA y HERRAMIENTAS), exploración de Génesis y la base, combate por turnos, misiones, recompensas, temas visuales y guardado/continuación de partidas con SQL Server. Consulta [DATABASE_ASSESSMENT.md](DATABASE_ASSESSMENT.md) para el alcance de CRUD y las verificaciones de persistencia pendientes.
 
 ## Documentación
 
-La carpeta [`docs/`](docs/) contiene:
-
+- [Estructura de Windows Forms](docs/estructura-winforms.md)
 - [Diseño del juego](docs/diseno-del-juego.md)
 - [Arquitectura actual](docs/arquitectura-actual.md)
 - [Arquitectura propuesta](docs/arquitectura-propuesta.md)
-- [Modelo de datos propuesto](docs/modelo-de-datos-propuesto.md)
+- [Modelo de datos propuesto para SQL Server](docs/modelo-de-datos-propuesto.md)
 - [Análisis técnico](docs/analisis-tecnico.md)
 - [Evidencias, bocetos y diagramas](docs/evidencias/)
+- [Evaluación de base de datos](DATABASE_ASSESSMENT.md)
+- [Engineering Review](ENGINEERING_REVIEW.md)
+- [Solicitud de infraestructura](INFRASTRUCTURE_REQUEST.md)
 
-Los documentos separan el comportamiento observado en el código de las propuestas futuras.
+Las evaluaciones distinguen las funciones implementadas en el código de las que todavía requieren verificación de ejecución.

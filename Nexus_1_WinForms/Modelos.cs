@@ -32,6 +32,17 @@ namespace WinForms
         public void RecolectarRecurso() { Recursos++; }
         public void ActivarCapacidad(int turnos) { TurnosCapacidad = turnos; }
 
+        public void Restaurar(int energia, int estabilidad, int vida, int poder, int experiencia, int recursos, int turnosCapacidad)
+        {
+            Energia = energia;
+            Estabilidad = estabilidad;
+            Vida = vida;
+            Poder = poder;
+            Experiencia = experiencia;
+            Recursos = recursos;
+            TurnosCapacidad = turnosCapacidad;
+        }
+
         public bool DescontarTurnoCapacidad()
         {
             if (TurnosCapacidad <= 0) return false;
@@ -57,6 +68,7 @@ namespace WinForms
         }
 
         public void RecibirDanio(int d) { Vida = Math.Max(0, Vida - d); }
+        public void FijarVida(int vida) { Vida = Math.Max(0, Math.Min(VidaMaxima, vida)); }
     }
 
     public class Mision
