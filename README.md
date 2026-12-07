@@ -12,14 +12,14 @@ La rama principal es `main`. Después de clonar el repositorio encontrarás en e
 - `docs/`: documentación de diseño, arquitectura, análisis y evidencias.
 - `DATABASE_ASSESSMENT.md`, `ENGINEERING_REVIEW.md` e `INFRASTRUCTURE_REQUEST.md`: evaluaciones técnicas y solicitud de infraestructura.
 
-La versión actual está identificada con el tag [`v2.0-actual`](https://github.com/KristoferLara/Nexus_1/releases/tag/v2.0-actual). La versión experimental histórica de consola está respaldada en la rama [`archive/consola-v1`](https://github.com/KristoferLara/Nexus_1/tree/archive/consola-v1) y el tag [`v1.0-consola-experimental`](https://github.com/KristoferLara/Nexus_1/releases/tag/v1.0-consola-experimental).
+La versión actual está identificada con el tag [`v2.0-actual`](https://github.com/KristoferLara/Nexus_1/tree/v2.0-actual). La versión experimental histórica de consola está respaldada en la rama [`archive/consola-v1`](https://github.com/KristoferLara/Nexus_1/tree/archive/consola-v1) y el tag [`v1.0-consola-experimental`](https://github.com/KristoferLara/Nexus_1/tree/v1.0-consola-experimental).
 
 ## Requisitos
 
 - Windows para ejecutar Windows Forms.
 - SDK de .NET 10.
 - Visual Studio compatible con .NET 10 y Windows Forms, o la CLI de .NET.
-- SQL Server Express local (`.SQLEXPRESS`) para guardar y continuar partidas. Se puede indicar otra instancia con la variable de entorno `NEXUS_SQL_SERVER`.
+- SQL Server Express local (`..\\SQLEXPRESS`) para guardar y continuar partidas. Se puede indicar otra instancia con la variable de entorno `NEXUS_SQL_SERVER`.
 
 ## Ejecutar Windows Forms
 
