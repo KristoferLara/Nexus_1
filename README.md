@@ -18,7 +18,7 @@ La versión actual está identificada con el tag [`v2.0-actual`](https://github.
 - Windows para ejecutar Windows Forms.
 - SDK de .NET 10.
 - Visual Studio compatible con .NET 10 y Windows Forms, o la CLI de .NET.
-- SQL Server Express local (`.\SQLEXPRESS`) para guardar y continuar partidas. Se puede indicar otra instancia con la variable de entorno `NEXUS_SQL_SERVER`.
+- SQL Server Express local (` .\\SQLEXPRESS`) para guardar y continuar partidas. Se puede indicar otra instancia con la variable de entorno `NEXUS_SQL_SERVER`.
 
 ## Ejecutar Windows Forms
 
@@ -45,6 +45,8 @@ Ambos proyectos están disponibles directamente en `main`. La versión de consol
 La versión Windows Forms incluye selección de cuatro clases (FISICO, ARMAMENTO, MANA y HERRAMIENTAS), exploración de Génesis y la base, combate por turnos, misiones, recompensas, temas visuales y guardado/continuación de partidas con SQL Server. Consulta [DATABASE_ASSESSMENT.md](DATABASE_ASSESSMENT.md) para el alcance de CRUD y las verificaciones de persistencia pendientes.
 
 ### Galería visual
+
+Las animaciones GIF mostradas corresponden a la versión de Consola. La versión de Windows Forms renderiza sus gráficos y sprites directamente por código.
 
 <table>
   <tr>
